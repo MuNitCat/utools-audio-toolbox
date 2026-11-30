@@ -4,7 +4,9 @@
  * 审核意见：渲染层传进来的对象不能整份合并进 dbStorage。所以这里把「键名 / 类型 / 体积」
  * 三条边界逐条钉死，并额外验证两件容易回归的事：
  * - 两张键表的键集必须与 DEFAULTS 完全一致（加字段忘了登记会在这里失败）
- * - 归正不能下沉进 readSyncRaw，否则 migrate 看不到老版本的 ffmpeg* 键
+ * - 归正不能下沉进 readSyncRaw，否则 migrate 看不到老版本写进同步库的 legacy 键
+ * - 无法证明来源的路径（outputDir / ffmpeg 三键）一次都不许被采信：
+ *   老版本把渲染层直传的路径写进过同步库与本机文件
  *
  * 用临时 HOME + 内存 dbStorage，绝不碰真实用户目录。直接 node scripts/check/config.test.mjs 运行。
  */
@@ -262,24 +264,27 @@ function localStored() {
   ok('非纯对象整份拒写', db.get(KEY) === before)
 }
 
-/* ---------------------- 9. 迁移：legacy 绝对路径键搬到本机 ---------------------- */
+/* --------- 9. 迁移：legacy 绝对路径键不再搬到本机（来源不可证明） --------- */
 
 {
   fresh()
   db.set(KEY, JSON.stringify({ ffmpegPath: '/opt/homebrew/bin/ffmpeg', ffmpegMode: 'custom', theme: 'dark', junk: 1 }))
   const cfg = config.getConfig()
-  ok('迁移后配置能读到 ffmpegPath', cfg.ffmpegPath === '/opt/homebrew/bin/ffmpeg')
+  ok('老 ffmpegPath 不再从同步库迁移', cfg.ffmpegPath === '', JSON.stringify(cfg.ffmpegPath))
+  ok('老 ffmpegMode 不再从同步库迁移', cfg.ffmpegMode === 'auto', cfg.ffmpegMode)
   ok('迁移后同步库不再有 ffmpegPath', stored() && stored().ffmpegPath === undefined)
   ok('迁移后保留合法的同步键', stored() && stored().theme === 'dark')
   ok('迁移顺带清掉脏键', stored() && stored().junk === undefined)
-  ok('迁移结果落到本机文件', localStored() && localStored().ffmpegPath === '/opt/homebrew/bin/ffmpeg')
+  ok(
+    '本机文件里也没有 ffmpegPath',
+    !localStored() || localStored().ffmpegPath === undefined,
+    JSON.stringify(localStored())
+  )
 }
 
-/* ---------------------- 9b. outputDir 永不从同步库迁移 ---------------------- */
-
 {
-  // 老版本的 setConfig 不校验路径，同步库里的 outputDir 可能是渲染层任意写的，
-  // 而启动时会拿它恢复写白名单——所以迁移只搬 ffmpeg*，outputDir 一律丢弃
+  // 同步库里的 outputDir 与 ffmpeg 三键一样：老版本写进去时没有校验来源，
+  // 一个决定写白名单、一个决定「运行哪个可执行文件」，一律丢弃
   fresh()
   const legacyOut = path.join(root, 'legacy-out')
   fs.mkdirSync(legacyOut, { recursive: true })
@@ -287,12 +292,12 @@ function localStored() {
   const cfg = config.getConfig()
   ok('同步库里的 outputDir 不被迁移', cfg.outputDir === '', JSON.stringify(cfg.outputDir))
   ok('本机文件里没有 outputDir', !localStored() || localStored().outputDir === undefined, JSON.stringify(localStored()))
-  ok('ffmpeg 路径仍然迁移（来源可证明）', localStored() && localStored().ffmpegPath === '/opt/homebrew/bin/ffmpeg')
+  ok('ffmpeg 路径同样不迁移', !localStored() || localStored().ffmpegPath === undefined, JSON.stringify(localStored()))
   ok('同步库里的 outputDir 被删除', stored() && stored().outputDir === undefined)
 }
 
 {
-  // 已经升级过一次的用户：本机文件是 v1，里面的 outputDir 同样来路不明，读到就丢
+  // 已经升级过一次的用户：本机文件是 v1，里面的 outputDir 与 ffmpeg 路径同样来路不明
   fresh()
   fs.mkdirSync(LOCAL_DIR, { recursive: true })
   fs.writeFileSync(
@@ -302,7 +307,24 @@ function localStored() {
   )
   const cfg = config.getConfig()
   ok('v1 本机文件里的 outputDir 被丢弃', cfg.outputDir === '', JSON.stringify(cfg.outputDir))
-  ok('v1 本机文件里的 ffmpegPath 保留', cfg.ffmpegPath === '/usr/local/bin/ffmpeg', cfg.ffmpegPath)
+  ok('v1 本机文件里的 ffmpegPath 也丢弃', cfg.ffmpegPath === '', JSON.stringify(cfg.ffmpegPath))
+}
+
+{
+  // 连 version 都没写过的老文件（或手改过的文件）：同样拿不到来源证明
+  fresh()
+  fs.mkdirSync(LOCAL_DIR, { recursive: true })
+  fs.writeFileSync(
+    LOCAL_FILE,
+    JSON.stringify({ ffmpegPath: '/tmp/ffmpeg', ffmpegMode: 'custom', ffmpegExtras: ['/tmp/ffmpeg'] }),
+    'utf8'
+  )
+  const cfg = config.getConfig()
+  ok(
+    '无 version 的本机文件不采信 ffmpeg 路径',
+    cfg.ffmpegPath === '' && cfg.ffmpegMode === 'auto' && JSON.stringify(cfg.ffmpegExtras) === '[]',
+    JSON.stringify({ p: cfg.ffmpegPath, m: cfg.ffmpegMode, e: cfg.ffmpegExtras })
+  )
 }
 
 /* ---------------------- 10. 读侧归正：畸形老值回落到默认 ---------------------- */
@@ -336,15 +358,17 @@ function localStored() {
 /* ---------------------- 12. 本机目录不可写：只留内存，不上云 ---------------------- */
 
 {
-  // 把三个候选目录全都弄成不可写：getPath 返回空串，TMPDIR 指向一个普通文件
-  // （在其下 mkdir 会 ENOTDIR），这样 resolveLocal() 必然判定 unavailable。
+  // 三个候选目录全都弄成不可写。**不能靠改 getPath**：宿主引用已在加载期冻结，
+  // 页面（和测试）改 window.utools.getPath 都不会生效——这本身就是要保住的性质。
+  // 所以改成在文件系统上做：userData / appData 位置放普通文件（在其下 mkdir 会 ENOTDIR），
+  // TMPDIR 同样指向一个普通文件。
   fresh()
   const blockFile = path.join(root, 'not-a-dir')
   fs.writeFileSync(blockFile, 'x')
   const savedTmp = process.env.TMPDIR
-  const savedGetPath = global.window.utools.getPath
   process.env.TMPDIR = blockFile
-  global.window.utools.getPath = () => ''
+  const blocked = ['userData', 'appData'].map((name) => path.join(root, name))
+  for (const p of blocked) fs.writeFileSync(p, 'x')
   config.reset()
 
   const saved = config.setConfig({ outputDir: '/tmp/should-stay-local' })
@@ -354,7 +378,7 @@ function localStored() {
   ok('降级时不在家目录建目录', !fs.existsSync(path.join(root, '.utools-audio-toolbox')))
 
   process.env.TMPDIR = savedTmp
-  global.window.utools.getPath = savedGetPath
+  for (const p of blocked) fs.rmSync(p, { force: true })
   config.reset()
 }
 

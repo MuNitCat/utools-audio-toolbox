@@ -38,7 +38,9 @@ global.window = {
   utools: {
     dbStorage: { getItem: () => null, setItem: () => {} },
     getPath: (name) => (name === 'downloads' || name === 'desktop' ? outDir : root),
-    getPluginTempPath: () => tempDir
+    getPluginTempPath: () => tempDir,
+    // 授权源文件只能走用户手势：这里假装用户在选择框里点了 src
+    showOpenDialog: () => [src]
   }
 }
 
@@ -52,8 +54,9 @@ const ok = (name, cond, detail = '') => (cond ? (pass += 1) : fails.push(`${name
 ok('preload 加载', Boolean(api && api.version), 'audioServices 为空')
 ok('caps.guard', api.caps && api.caps.guard === 1)
 
-// 授权源文件：模拟「拖入」（preload 内部登记，页面已无权调用 grantPaths）
-api.pathForFile({ path: src })
+// 授权源文件：模拟「用户在选择框里选中」（pathForFile 只认真实 File + Electron 的
+// webUtils，纯 Node 进程两者都不具备，所以走同属用户手势的 chooseFiles）
+api.chooseFiles()
 // 等异步探测就绪（真实使用中首次任务可能仍走宿主内置，行为一致）
 await api.getBinariesAsync()
 

@@ -97,6 +97,19 @@ ok('被拒后没有切到 custom', binaries.preference().mode !== 'custom')
 const r8 = await binaries.addExtra(notFfmpeg)
 ok('addExtra 拒绝假 ffmpeg', r8.ok === false, JSON.stringify(r8))
 
+// 8b. 页面直传的路径不再可信：没经过 scan / 选择框，即使是真 ffmpeg 也不能设成 custom
+// 审核意见：addFfmpegPath / setFfmpegPreference 允许渲染层直传任意路径，
+// validatePath 会执行目标文件读 -version，等于「页面挑哪个可执行文件就跑哪个」。
+const strayDir = path.join(root, 'stray')
+fs.mkdirSync(strayDir, { recursive: true })
+const strayFfmpeg = path.join(strayDir, 'ffmpeg')
+fs.writeFileSync(strayFfmpeg, '#!/bin/sh\necho "ffmpeg version 8.0.1"\n')
+fs.chmodSync(strayFfmpeg, 0o755)
+
+const r8b = await binaries.setPreference({ mode: 'custom', path: strayFfmpeg })
+ok('未扫描的路径不能设为 custom', r8b.ok === false && /选择|候选/.test(r8b.error || ''), JSON.stringify(r8b))
+ok('未扫描的路径不在可信集合', binaries.isTrustedBin(strayFfmpeg) === false)
+
 // 9. 系统 ffmpeg（若存在）应被识别
 let sys = ''
 try {
@@ -123,6 +136,10 @@ fs.mkdirSync(goodDir, { recursive: true })
 const goodFfmpeg = path.join(goodDir, 'ffmpeg')
 fs.writeFileSync(goodFfmpeg, `#!/bin/sh\necho "run $@" >> "${runsLog}"\necho "ffmpeg version 6.1.1"\n`)
 fs.chmodSync(goodFfmpeg, 0o755)
+
+// 走 addExtra（= 用户在选择框里挑中）之后这条路径才可信：页面只能在这个范围里切换
+const addGood = await binaries.addExtra(goodFfmpeg)
+ok('addExtra 通过后登记为可信', addGood.ok === true && binaries.isTrustedBin(goodFfmpeg) === true, JSON.stringify(addGood))
 
 const r10 = await binaries.setPreference({ mode: 'custom', path: goodFfmpeg })
 ok('自定义路径切换成功', r10.ok === true, JSON.stringify(r10))

@@ -14,6 +14,7 @@ const { spawn } = require('node:child_process')
 const binaries = require('./binaries')
 const guard = require('./guard')
 const fsx = require('./fsx')
+const host = require('./host')
 const { validateRunArgs, validateCaptureArgs } = require('./argswhitelist')
 
 /** 参数白名单需要的能力集合（注入而不是直接依赖，方便单测） */
@@ -57,10 +58,6 @@ function createRing(limit = MAX_LINES) {
       return lines.join('\n')
     }
   }
-}
-
-function utoolsApi() {
-  return (typeof window !== 'undefined' ? window.utools : globalThis.utools) || {}
 }
 
 /** 把 -progress pipe:1 -nostats 插到输出参数之前（所有 args 构造器都以 output 结尾） */
@@ -176,9 +173,13 @@ function hostRun(id, args, opts = {}) {
   const ring = createRing()
 
   return new Promise((resolve, reject) => {
+    if (!host.runFFmpeg) {
+      reject(new Error('宿主没有提供 runFFmpeg'))
+      return
+    }
     let proc
     try {
-      proc = utoolsApi().runFFmpeg(args, {
+      proc = host.runFFmpeg(args, {
         onProgress: (p) => {
           if (onProgress) onProgress(p)
         },
@@ -317,9 +318,13 @@ function capture(id, args, opts = {}) {
   }
 
   return new Promise((resolve, reject) => {
+    if (!host.runFFmpeg) {
+      reject(new Error('宿主没有提供 runFFmpeg'))
+      return
+    }
     let proc
     try {
-      proc = utoolsApi().runFFmpeg(args, { onLog: (text) => ring.push(text) })
+      proc = host.runFFmpeg(args, { onLog: (text) => ring.push(text) })
     } catch (err) {
       reject(err)
       return

@@ -1,3 +1,19 @@
+
+# 2026.11.27
+
+「音频批量处理」1.0.0 审核意见如下，请按「必须整改」修改后重新提交。
+
+必须整改：
+1. preload/index.js:55-68（pathForFile，经 index.js:529 暴露为 audioServices.pathForFile）：该函数直接读取调用方传入对象的 path 属性，只要 typeof file.path === 'string' 就执行 guard.grantPaths([p])，不校验它是不是一次真实拖入产生的 File。渲染层调 audioServices.pathForFile({path:'/Users/xxx/任意文件'}) 即可不经任何用户手势把任意文件登记为可读（随后可被 probe、coverDataUrl、openPath、ffmpeg -i 使用），同时把该文件的父目录登记为可写（可在该目录内新建输出文件），白名单仍能由页面自己扩权。请只接受真实 File 对象：统一用 webUtils.getPathForFile(file) 取路径，并在调用前校验 file 确实是 File（或 FileList 成员），删掉 file.path 这条快捷分支；取不到路径时返回空串且不登记任何授权。
+
+建议整改：
+1. preload/lib/binaries.js:714-745（validatePath）在校验阶段就会执行目标文件以读取 -version 输出，而 addFfmpegPath、setFfmpegPreference 允许渲染层传入任意路径。建议只接受 scan / refresh 已发现的候选，或在执行前由界面明确提示「将运行该文件」，避免把任意名为 ffmpeg 的可执行文件登记为转码后端。
+2. preload/lib/fsx.js:186-224（listMedia）在 preload 里同步递归 readdir，单次最多 5000 条，遇到层级深或文件多的目录会阻塞渲染进程。建议改为异步分批、限制递归深度，或由前端按目录逐层请求。
+3. preload/lib/config.js:424-465（setConfig）经 setConfigGuarded 收口后，未授权的 outputDir 会被静默删除，前端与用户都拿不到失败信号，界面会显示设置已保存而下次启动目录并不生效。建议返回被丢弃的字段名，让界面提示重新选择目录。
+4. preload 承担了较多可放在前端的业务逻辑（probe.js 的 stderr 解析、config 的键表归正、previewer 的参数拼装）。建议把解析与参数拼装移到前端，preload 只保留进程、文件与白名单能力封装。
+
+
+# 2026.11.24
 「音频批量处理」1.0.0 审核意见如下，请按「必须整改」修改后重新提交。
 
 必须整改：

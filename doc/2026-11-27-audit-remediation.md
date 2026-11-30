@@ -41,6 +41,7 @@
 **修复**：
 
 1. 桥接层 `setConfig` 改名 `setConfigGuarded`：`outputDir` 只在「本次会话已授权（`assertWriteDir` 通过）」或「与已存值一致」时才落地，其余丢弃
+   > 2026-11-30 追加收紧：`assertWriteDir` 连「被拖入文件的父目录」都算授权，等于允许把这种目录固化成下个会话的写白名单。判据改成「本次 `chooseDir` 挑过的目录」（`pickedOutputDirs`）+「与已存值一致」，`api-surface.test.mjs` 2e 段守住。
 2. 启动恢复白名单只对**真实存在的目录**授权（`fsx.isRealDir` 过滤失效值）
 3. 复核阶段补：`migrate()` 不再把同步库里的 `outputDir` 搬进本机，`LOCAL_VERSION` 升到 2 并丢弃 v1 本机文件里的该值（见 [A2](#a2--老版本-outputdir-残留复核阶段追加)）
 

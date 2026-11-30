@@ -13,12 +13,26 @@
  *
  * 直接 node scripts/check/api-surface.test.mjs 运行，不依赖测试框架。
  */
-import { createRequire } from 'node:module'
+import Module, { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 
 const require = createRequire(import.meta.url)
+
+/**
+ * electron.webUtils 的打桩：本脚本跑在纯 Node 下（没有 Electron），
+ * 而 pathForFile 只肯用 webUtils.getPathForFile 取路径。这里改用 Module._load 拦一次
+ * 'electron'，把「File → 磁盘路径」换成读 File 上的 __testPath 标记，
+ * 等价于 Electron 内部那张 File↔磁盘的映射表。只拦这一个 specifier。
+ */
+const origLoad = Module._load
+Module._load = function (request, ...rest) {
+  if (request === 'electron') {
+    return { webUtils: { getPathForFile: (file) => (file && file.__testPath) || '' } }
+  }
+  return origLoad.call(this, request, ...rest)
+}
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'surface-test-'))
 process.env.HOME = root
@@ -39,6 +53,10 @@ for (const f of [enterFile, enterFile2, foreign]) fs.writeFileSync(f, 'x')
 
 /** 宿主 onPluginEnter 是单槽赋值：这里用同一个槽模拟，能复现「后注册覆盖先注册」 */
 let hostEnterCb = null
+/** 记录 openPath 真的交给了宿主的路径（用来断言「被拒时没交给宿主」） */
+const openedPaths = []
+/** 选择框的返回值：默认空（取消），用例可以临时改成某个目录 */
+let nextOpenResult = () => []
 
 global.window = {
   utools: {
@@ -47,7 +65,10 @@ global.window = {
     getPluginTempPath: () => tempDir,
     onPluginEnter: (cb) => {
       hostEnterCb = cb
-    }
+    },
+    // 选择题走「真手势」路径：这里永远返回空，页面改写它也不该被 preload 采纳
+    showOpenDialog: (opts) => nextOpenResult(opts),
+    shellOpenPath: (p) => openedPaths.push(p)
   }
 }
 
@@ -75,6 +96,10 @@ ok('caps.enterFiles', Boolean(api && api.caps && api.caps.enterFiles === 1))
 
 ok('grantPaths 不在页面上', api && typeof api.grantPaths === 'undefined', typeof (api || {}).grantPaths)
 ok('grantDir 不在页面上', api && typeof api.grantDir === 'undefined', typeof (api || {}).grantDir)
+// 审核意见：addFfmpegPath 允许页面直传任意路径，validatePath 会执行它读 -version
+// 并把结果持久化。取路径的能力已收到 preload 的 pickFfmpeg（弹选择框）里。
+ok('addFfmpegPath 不在页面上', api && typeof api.addFfmpegPath === 'undefined', typeof (api || {}).addFfmpegPath)
+ok('pickFfmpeg 是函数', typeof (api || {}).pickFfmpeg === 'function')
 
 const grantish = Object.keys(api || {}).filter((k) => /grant|allow|authorize|whitelist|permit/i.test(k))
 ok('没有任何 grant/allow/authorize 类导出', grantish.length === 0, grantish.join(','))
@@ -84,7 +109,6 @@ const EXPECTED_KEYS = [
   'AUDIO_EXTS',
   'MEDIA_EXTS',
   'VIDEO_EXTS',
-  'addFfmpegPath',
   'cancelProbe',
   'cancelTask',
   'caps',
@@ -110,6 +134,7 @@ const EXPECTED_KEYS = [
   'openInFolder',
   'openPath',
   'pathForFile',
+  'pickFfmpeg',
   'platform',
   'probe',
   'probeMany',
@@ -143,6 +168,67 @@ const deskList = api.listMedia(desk, { recursive: true })
 ok('桌面不可被枚举', Array.isArray(deskList) && deskList.length === 0, JSON.stringify(deskList))
 ok('桌面里的文件不可被 probe', (await probeCode(path.join(desk, 'leak.wav'))) === 'EREAD_DENIED', await probeCode(path.join(desk, 'leak.wav')))
 ok('未列入白名单的名字仍返回空串', api.getPath('home') === '' && api.getPath('documents') === '')
+
+/* ---------- 1c. pathForFile 只认真实 File：`{path}` 对象不能当授权依据 ---------- */
+// 审核意见：旧实现只要 `typeof file.path === 'string'` 就 grantPaths，
+// 页面调 pathForFile({path:'/任意文件'}) 就能把任意文件登记为可读、把其父目录登记为可写。
+
+const spoofDir = path.join(root, 'spoof')
+fs.mkdirSync(spoofDir, { recursive: true })
+const spoofFile = path.join(spoofDir, 'spoof.wav')
+fs.writeFileSync(spoofFile, 'x')
+
+ok('pathForFile 拒绝 {path} 对象', api.pathForFile({ path: spoofFile }) === '')
+ok('字符串 / null 也不认', api.pathForFile(spoofFile) === '' && api.pathForFile(null) === '' && api.pathForFile() === '')
+ok('伪造路径未获得读授权', (await probeCode(spoofFile)) === 'EREAD_DENIED', await probeCode(spoofFile))
+ok('伪造路径的父目录未获得写授权', guard.assertWriteDir(spoofDir).ok === false)
+
+// 正向：真实 File + webUtils 能给出路径时才授权（拖入 / <input type=file> 的手势路径）
+if (typeof File === 'function') {
+  const dragDir = path.join(root, 'drag')
+  fs.mkdirSync(dragDir, { recursive: true })
+  const dragFile = path.join(dragDir, 'drag.wav')
+  fs.writeFileSync(dragFile, 'x')
+
+  const dragged = new File(['x'], 'drag.wav')
+  dragged.__testPath = dragFile
+  ok('真实 File 能还原路径', api.pathForFile(dragged) === dragFile, String(api.pathForFile(dragged)))
+  ok('真实 File 获得读授权', (await probeCode(dragFile)) !== 'EREAD_DENIED', await probeCode(dragFile))
+  ok('真实 File 的父目录获得写授权', guard.assertWriteDir(dragDir).ok === true)
+
+  // 内存里 new 出来的 File 没有磁盘路径：返回空串，且不登记任何授权
+  ok('取不到路径返回空串', api.pathForFile(new File(['x'], 'memory.wav')) === '')
+
+  // webUtils 给不出路径时（8.x 上宿主可能重包装过 File）才退回 file.path，且必须与磁盘一致
+  const wrappedFile = path.join(root, 'wrapped.wav')
+  fs.writeFileSync(wrappedFile, 'x')
+  const wrappedStat = fs.statSync(wrappedFile)
+  const wrapped = new File(['x'], 'wrapped.wav', { lastModified: wrappedStat.mtimeMs })
+  wrapped.path = wrappedFile
+  ok('webUtils 空 + 元信息一致 → 接受', api.pathForFile(wrapped) === wrappedFile, String(api.pathForFile(wrapped)))
+
+  const forgedWrapped = new File(['x'], 'wrapped.wav', { lastModified: Date.now() - 3600 * 1000 })
+  forgedWrapped.path = spoofFile
+  ok('webUtils 空 + 元信息不符 → 拒绝', api.pathForFile(forgedWrapped) === '')
+} else {
+  console.log('跳过：本机 Node 没有 File 全局')
+}
+
+/* ---------- 1d. 宿主 API 冻结：页面改写 window.utools 伪造不了「用户手势」 ---------- */
+// 审核意见：preload 与页面共享同一个 window，若调用时才读 window.utools.showOpenDialog，
+// 页面把它换成「返回任意路径」就能让 chooseFiles / pickFfmpeg 拿到任意路径。
+// lib/host 在加载期冻结函数取值，所以这里改了也没用。
+
+const realOpen = global.window.utools.showOpenDialog
+global.window.utools.showOpenDialog = () => [spoofFile]
+ok('改写 showOpenDialog 后 chooseFiles 仍返回空', api.chooseFiles().length === 0)
+ok('改写后 spoof 仍未获得读授权', (await probeCode(spoofFile)) === 'EREAD_DENIED')
+global.window.utools.showOpenDialog = realOpen
+
+const realGetPath = global.window.utools.getPath
+global.window.utools.getPath = () => '/etc'
+ok('改写 getPath 后仍返回真实桌面目录', api.getPath('desktop') === deskDir, String(api.getPath('desktop')))
+global.window.utools.getPath = realGetPath
 
 /* -------------------------- 2. 文件关联进入：授权 + 转发 -------------------------- */
 
@@ -205,6 +291,68 @@ ok('cancelProbe 拒绝路径形态与对象', api.cancelProbe('../etc/passwd') =
 off()
 if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'files', payload: [{ path: path.join(work, 'third.wav') }] })
 ok('退订后不再回调', got.length === 2, String(got.length))
+
+/* ---------- 2b2. enter payload 只能换到「媒体文件 / 目录」 ---------- */
+// 宿主把派发器挂在页面也摸得到的 utools.__event__ 上，页面能伪造「带文件进入」。
+// 插件侧证明不了来源，所以把这条链路的授权范围压到插件声明过的类型。
+const secretTxt = path.join(work, 'secret.txt')
+fs.writeFileSync(secretTxt, 'x')
+if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'files', payload: [{ isFile: true, path: secretTxt }] })
+ok('伪造 enter 也拿不到非媒体文件', guard.assertReadFile(secretTxt).ok === false)
+
+const enterDir = path.join(root, 'enter-dir')
+fs.mkdirSync(enterDir, { recursive: true })
+if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'over', payload: [{ isFile: false, path: enterDir }] })
+ok('目录仍然可以经 enter 授权', guard.assertReadDir(enterDir).ok === true)
+
+const ghostPath = path.join(work, 'never-created.wav')
+if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'files', payload: [{ path: ghostPath }] })
+ok('不存在的路径不会被授权', guard.assertReadFile(ghostPath).ok === false)
+
+/* ---------- 2c. openPath 只放行媒体扩展名：别把「打开」变成「执行」 ---------- */
+// 拖入过目录后，目录里的任意文件都能过 assertOpen；macOS 上打开 .command 就是执行它。
+// 用选择框授权（enter 事件已经不放行非媒体文件了），模拟用户自己在对话框里挑了个脚本
+const scriptFile = path.join(work, 'evil.command')
+fs.writeFileSync(scriptFile, 'echo hi')
+nextOpenResult = () => [scriptFile]
+const pickedScript = api.chooseFiles()
+nextOpenResult = () => []
+
+ok('脚本经选择框进了读白名单（前置条件）', pickedScript.length === 1 && guard.assertReadFile(scriptFile).ok === true)
+ok('openPath 拒绝脚本文件', api.openPath(scriptFile) === false)
+ok('被拒时没有交给宿主', !openedPaths.includes(fs.realpathSync(scriptFile)))
+const openedMedia = api.openPath(enterFile)
+ok('openPath 放行媒体文件', openedMedia === true, String(openedMedia))
+ok('媒体文件确实交给了宿主', openedPaths.includes(fs.realpathSync(enterFile)), JSON.stringify(openedPaths))
+
+/* ---------- 2d. cleanupTemp 的年龄参数夹到 [1 分钟, 30 天] ---------- */
+// 页面能直接传这个参数：0 / 负数等于「把正在用的 concat 列表和预览图全删了」
+const keepFile = path.join(tempDir, 'utools-audio-toolbox-keep.wav')
+fs.writeFileSync(keepFile, 'x')
+ok('cleanupTemp(0) 不会清空临时目录', api.cleanupTemp(0) === 0 && fs.existsSync(keepFile))
+ok('cleanupTemp(-1) 不会清空临时目录', api.cleanupTemp(-1) === 0 && fs.existsSync(keepFile))
+
+/* ---------- 2e. outputDir 只能来自选择框，不能被「拖过文件的目录」固化 ---------- */
+// guard.assertWriteDir 认所有写目录，其中还有「被拖入文件的父目录」。
+// 用它当 setConfigGuarded 的判据，等于页面能把这种目录固化成下个会话的白名单。
+ok('前置条件：源文件父目录已是写目录', guard.assertWriteDir(work).ok === true)
+ok(
+  '拖入文件的父目录不能持久化为 outputDir',
+  api.setConfigGuarded({ outputDir: work }).outputDir === '',
+  JSON.stringify(api.getConfig().outputDir)
+)
+
+const outPick = path.join(root, 'out-pick')
+fs.mkdirSync(outPick, { recursive: true })
+nextOpenResult = () => [outPick]
+const chosenDir = api.chooseDir('选输出目录')
+nextOpenResult = () => []
+ok('chooseDir 返回选择框里的目录', chosenDir === outPick, String(chosenDir))
+ok(
+  '选择框挑过的目录可以持久化',
+  api.setConfigGuarded({ outputDir: outPick }).outputDir === outPick,
+  JSON.stringify(api.getConfig().outputDir)
+)
 
 /* --------------------------- 3. 页面不能反向写白名单 --------------------------- */
 

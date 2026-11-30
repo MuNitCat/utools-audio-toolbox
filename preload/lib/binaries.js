@@ -65,6 +65,24 @@ let redetectTimer = null
 const ALLOWED_BASENAMES = new Set(['ffmpeg', 'ffmpeg.exe', 'ffprobe', 'ffprobe.exe'])
 
 /**
+ * 本次会话「可信的 ffmpeg 路径」：只由本模块自己产生——scan 扫到的候选、
+ * 文件选择框挑中的（addExtra 校验通过）。
+ * 渲染层直传的裸路径不在这里：validatePath 会先执行目标文件读 -version，
+ * 若放任页面指定路径，就等于「页面挑哪个可执行文件，插件就运行哪个」。
+ */
+const trustedBins = new Set()
+
+/**
+ * @param {string} target 绝对路径
+ * @returns {boolean} 该路径是否由 preload 自己发现/选择得到
+ */
+function isTrustedBin(target) {
+  const raw = String(target || '').trim()
+  if (!raw) return false
+  return trustedBins.has(path.resolve(raw))
+}
+
+/**
  * @param {string} name 逻辑名（ffmpeg / ffprobe）
  * @returns {string} 平台对应的可执行文件名
  */
@@ -700,6 +718,11 @@ async function scan(force = false) {
     current: !currentPath
   })
 
+  // 扫出来的候选登记为可信：页面能在这个范围里切换，但塞不进新路径
+  for (const item of items) {
+    if (item && item.path) trustedBins.add(path.resolve(item.path))
+  }
+
   scanCache = { items, at: Date.now() }
   persistCache()
   return items
@@ -750,6 +773,9 @@ async function addExtra(target) {
   const res = await validatePath(target, 'ffmpeg')
   if (!res.ok) return res
 
+  // 通过校验即视为「用户挑中的路径」：这是唯一让新路径进入可信集合的入口
+  trustedBins.add(res.path)
+
   const next = [...new Set([...extras(), res.path])]
   extraCache = next
   config.setLocal({ ffmpegExtras: next })
@@ -789,6 +815,10 @@ async function setPreference(pref = {}) {
   let customPath = ''
 
   if (mode === 'custom') {
+    // 先查可信集合再校验：validatePath 会执行目标文件，不能对页面随意给的路径先跑一遍
+    if (!isTrustedBin(pref.path)) {
+      return { ok: false, error: '这个路径不在候选列表里：请点「选择文件」挑一个 ffmpeg，或直接从列表里选。' }
+    }
     const res = await validatePath(pref.path, 'ffmpeg')
     if (!res.ok) return { ok: false, error: res.error }
     customPath = res.path
@@ -888,6 +918,7 @@ module.exports = {
   setPreference,
   validatePath,
   addExtra,
+  isTrustedBin,
   removeExtra,
   preference,
   ffmpegPath,

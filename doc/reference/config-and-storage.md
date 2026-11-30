@@ -49,14 +49,18 @@ const local = pickValid(readLocalRaw(), LOCAL_SCHEMA)
 const merged = { ...DEFAULTS, ...sync, ...local }
 ```
 
-**不要把归正下沉进 `readSyncRaw()`**：`migrate()` 依赖它还能看到老版本写进同步库的 `ffmpeg*` 键，一旦看不到就等于丢用户的 ffmpeg 路径。
+**不要把归正下沉进 `readSyncRaw()`**：`migrate()` 依赖它还能看到老版本写进同步库的 legacy 键，一旦看不到就漏清理。
 
 ## 版本与迁移
 
-- `LOCAL_VERSION = 2`。读到 v1 时 `upgradeLocal()` 丢弃 `outputDir`（v1 里它可能是老版本渲染层任意写入的，无法证明来自用户手势）
-- `migrate()` 只搬 `MIGRATE_KEYS`（`ffmpegPath` / `ffmpegMode` / `ffmpegExtras` / `artistHistory`）：
+- `LOCAL_VERSION = 3`。`upgradeLocal()` 对**版本号不一致（含缺失）**的本机文件丢弃
+  `outputDir`、`ffmpegPath`、`ffmpegMode`、`ffmpegExtras`：
+  - `outputDir`：v1 时代渲染层可任意写入，它决定写白名单
+  - `ffmpeg` 三键：v3 之前 `addFfmpegPath` 允许渲染层直传路径，而 `validatePath` 会**执行**该文件读 `-version`，之后还拿它转码
+  - 全部重选一次，不与「无法证明来源」的旧值妥协
+- `migrate()` 只搬 `MIGRATE_KEYS`（只剩 `artistHistory`）：
   - `artistHistory` 老版本存在云端，搬回本机后从同步库删除（用户要求只在本地）
-  - **`outputDir` 永不迁移**：来源不可证明，宁可让用户重选一次
+  - **`outputDir` 与 `ffmpeg` 三键永不迁移**：来源不可证明，宁可让用户重选一次
   - 本机已有的键不覆盖；没有可搬的键就不写盘
   - 不再按「本机已有 version」早退——后加的迁移项对已迁移过的用户仍要清一次
 

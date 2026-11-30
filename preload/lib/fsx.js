@@ -9,12 +9,17 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { MEDIA_EXTS } = require('./exts')
 const guard = require('./guard')
+const host = require('./host')
 
 const TEMP_PREFIX = 'utools-audio-toolbox-'
 /** 封面/预览读图上限：12MB，超过直接当没有 */
 const MAX_IMAGE = 12 * 1024 * 1024
 /** concat 列表条目上限：超过说明调用方传参异常 */
 const MAX_CONCAT_ENTRIES = 200
+/** cleanupTemp 的年龄下限 / 上限：这个参数由页面直接传入，不夹取等于给了「删当前临时文件」的开关 */
+const MIN_TEMP_AGE = 60 * 1000
+const MAX_TEMP_AGE = 30 * 24 * 3600 * 1000
+const DEFAULT_TEMP_AGE = 24 * 3600 * 1000
 
 /** UI 可显示、可读成 data URL 的图片扩展名 */
 const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'])
@@ -28,12 +33,6 @@ const MIME = {
   gif: 'image/gif'
 }
 
-/**
- * @returns {object} uTools 宿主对象（SSR / 测试环境可能为空对象）
- */
-function utoolsApi() {
-  return (typeof window !== 'undefined' ? window.utools : globalThis.utools) || {}
-}
 
 /**
  * 建目录。内部使用，不挂到桥接层（外部要能建目录意味着任意写）。
@@ -96,10 +95,9 @@ function removeFile(target) {
  * @returns {string} 绝对路径
  */
 function tempDir() {
-  const api = utoolsApi()
   try {
-    if (typeof api.getPluginTempPath === 'function') {
-      const dir = api.getPluginTempPath()
+    if (host.getPluginTempPath) {
+      const dir = host.getPluginTempPath()
       ensureDir(dir)
       return dir
     }
@@ -154,10 +152,15 @@ function makeConcatList(paths) {
 
 /**
  * 清理过期临时文件（默认 24h），只处理 utools-audio-toolbox- 前缀。
+ *
+ * `maxAgeMs` 由页面直接传进来：不夹取的话，传 0 或负数就等于「把正在用的
+ * concat 列表和预览图全删了」。所以夹到 [1 分钟, 30 天]，非有限值回落 24h。
  * @param {number} [maxAgeMs] 超过该时长的文件会被删
  * @returns {number} 删除数量
  */
-function cleanupTemp(maxAgeMs = 24 * 3600 * 1000) {
+function cleanupTemp(maxAgeMs = DEFAULT_TEMP_AGE) {
+  const asked = Number(maxAgeMs)
+  const age = Number.isFinite(asked) ? Math.min(MAX_TEMP_AGE, Math.max(MIN_TEMP_AGE, asked)) : DEFAULT_TEMP_AGE
   const dir = tempDir()
   let removed = 0
   try {
@@ -167,7 +170,7 @@ function cleanupTemp(maxAgeMs = 24 * 3600 * 1000) {
       const full = path.join(dir, name)
       try {
         const st = fs.statSync(full)
-        if (now - st.mtimeMs > maxAgeMs) {
+        if (now - st.mtimeMs > age) {
           fs.rmSync(full, { force: true, recursive: true })
           removed += 1
         }

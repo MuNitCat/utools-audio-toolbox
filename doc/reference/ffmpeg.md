@@ -40,7 +40,7 @@ ffprobe 与 `ffmpeg -i` 都把封面报成 video 流，唯一区分是 `disposit
 
 ## 临时文件
 
-统一 `utools-audio-toolbox-` 前缀，放 `utools.getPluginTempPath()`；启动时 `cleanupTemp(24h)`，只清这个前缀。前缀在 `fsx.TEMP_PREFIX` 与 `guard.isTemp` 两处**各自硬编码**，改名必须同时改（或用 grep 全量替换后跑一遍 `guard.test.mjs`）。
+统一 `utools-audio-toolbox-` 前缀，放 `utools.getPluginTempPath()`；启动时 `cleanupTemp(24h)`，只清这个前缀。`cleanupTemp` 的年龄参数来自页面，`fsx` 内夹到 [1 分钟, 30 天]。前缀在 `fsx.TEMP_PREFIX` 与 `guard.isTemp` 两处**各自硬编码**，改名必须同时改（或用 grep 全量替换后跑一遍 `guard.test.mjs`）。
 
 ## 输出命名
 

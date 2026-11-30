@@ -58,13 +58,10 @@ function makeMedia(name) {
   return file
 }
 
-// 先写本机配置再加载 preload：这样 preference() 的首次调用就能拿到 custom 路径，
-// 也不会触发 detect（本用例不需要真实的 ffprobe）。
-const config = require('../../preload/lib/config.js')
-config.setLocal({ ffmpegMode: 'custom', ffmpegPath: fakeFfmpeg })
-
 /** 宿主 onPluginEnter 是单槽赋值，用同一个槽模拟 */
 let hostEnterCb = null
+// 必须**先**装宿主桩再 require 任何 preload 模块：lib/host 在加载期就冻结了
+// window.utools 上的函数，之后再设窗口桩就取不到了。
 global.window = {
   utools: {
     dbStorage: { getItem: () => null, setItem: () => {} },
@@ -75,6 +72,11 @@ global.window = {
     }
   }
 }
+
+// 再写本机配置、最后加载 preload：这样 preference() 的首次调用就能拿到 custom 路径，
+// 也不会触发 detect（本用例不需要真实的 ffprobe）。
+const config = require('../../preload/lib/config.js')
+config.setLocal({ ffmpegMode: 'custom', ffmpegPath: fakeFfmpeg })
 
 const api = require('../../preload/index.js') && global.window.audioServices
 

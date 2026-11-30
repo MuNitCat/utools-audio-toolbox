@@ -7,6 +7,8 @@
  *
  * 安全边界（对应市场审核意见）：
  * - 所有接受路径的方法先过 guard（会话级白名单：只认用户选择 / 拖入 / 文件关联得到的路径）
+ * - 宿主 API 一律走 lib/host 的加载期冻结副本：页面改 window.utools.* 伪造不了「用户手势」
+ * - 拖入的 File 只认 webUtils.getPathForFile 还原出的路径，页面无法用 {path} 自行扩权
  * - run / runCapture 的参数先过 argswhitelist（默认拒绝未登记 flag）
  * - 删除与覆盖只允许「本次会话产出」与插件临时目录
  * - 打开外链只允许 ffmpeg 下载相关站点
@@ -20,6 +22,9 @@ const previewer = require('./lib/previewer')
 const fsx = require('./lib/fsx')
 const exts = require('./lib/exts')
 const guard = require('./lib/guard')
+const fs = require('node:fs')
+const path = require('node:path')
+const host = require('./lib/host')
 const { getConfig, setConfig } = require('./lib/config')
 
 const VERSION = '1.5.0'
@@ -28,9 +33,30 @@ const VERSION = '1.5.0'
 const EXTERNAL_HOSTS = new Set(['evermeet.cx', 'www.evermeet.cx', 'gyan.dev', 'www.gyan.dev', 'ffmpeg.org', 'www.ffmpeg.org'])
 /** getPath 允许的约定名：只有作为输出默认位置的两个目录，其余系统目录一律不提供 */
 const PATH_NAMES = new Set(['desktop', 'downloads'])
+/**
+ * openPath 允许交给系统默认程序打开的扩展名（只放媒体）。
+ * 授权目录里的任意文件都能过 assertOpen，而 macOS 上「打开」一个 .command / .sh
+ * 等于在终端里执行它 —— 所以这里必须再收一道扩展名白名单。
+ */
+const MEDIA_EXT_SET = new Set(exts.MEDIA_EXTS.map((e) => String(e).toLowerCase()))
+/**
+ * 本次会话里用户**通过选择框挑过**的输出目录。
+ * 只有这个集合里的目录才允许被持久化成 outputDir（见 setConfigGuarded）：
+ * `guard.assertWriteDir` 认的是所有写目录，还包括「被拖入文件的父目录」，
+ * 用它当判据等于允许页面把「曾经拖过一个文件的目录」固化成下个会话的白名单。
+ */
+const pickedOutputDirs = new Set()
+/** 「带文件进入」一次最多处理的条目数（拖几百个文件足够，挡住伪造的超长数组） */
+const MAX_ENTER_ITEMS = 500
 
-function utoolsApi() {
-  return (typeof window !== 'undefined' ? window.utools : globalThis.utools) || {}
+/**
+ * @param {string} target 路径
+ * @returns {string} 小写扩展名（不含点）；没有扩展名时空字符串
+ */
+function fileExtOf(target) {
+  const base = String(target || '').split(/[\\/]/).pop() || ''
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : ''
 }
 
 /**
@@ -38,33 +64,118 @@ function utoolsApi() {
  * @returns {string} 系统目录；不可用时空字符串
  */
 function safeGetPath(name) {
-  const api = utoolsApi()
+  if (!host.getPath) return ''
   try {
-    return api.getPath ? api.getPath(name) || '' : ''
+    return host.getPath(name) || ''
   } catch (_) {
     return ''
   }
 }
 
 /**
+ * 渲染层传进来的是不是真实 File（拖入 / `<input type=file>` / FileList 成员）。
+ * 页面可以随手构造 `{path:'/任意文件'}`，只要实现里读 `file.path`，就等于把
+ * 「哪些路径进白名单」的决定权交回给页面（审核按「白名单可被页面写入」拒绝）。
+ * FileList 的成员本身就是 File 实例，不必单独放行。
+ * @param {*} file 待校验的值
+ * @returns {boolean} 是真实 File 时返回 true
+ */
+function isRealFile(file) {
+  if (!file || typeof file !== 'object') return false
+  if (typeof File === 'function' && file instanceof File) return true
+  // preload 与页面不共享 realm 时 instanceof 会失效，退回原生 toString 标记；
+  // 伪造标记也过不了后面的 getPathForFile（非真实 File 会抛错）
+  return Object.prototype.toString.call(file) === '[object File]'
+}
+
+/** webUtils 只有 Electron 里才有；取一次缓存，省掉每次拖入的 require 与异常 */
+let webUtilsCache
+function electronWebUtils() {
+  if (webUtilsCache !== undefined) return webUtilsCache
+  webUtilsCache = null
+  try {
+    const electron = require('electron')
+    if (electron && electron.webUtils && typeof electron.webUtils.getPathForFile === 'function') {
+      webUtilsCache = electron.webUtils
+    }
+  } catch (_) {}
+  return webUtilsCache
+}
+
+/**
+ * File 的元信息与磁盘上的文件对不对得上（只在宿主没有 webUtils 时用于兜底）。
+ *
+ * 页面能 `new File(...)` 造出一个真 File 再往上挂 `path`，所以不能无条件信 `file.path`。
+ * 但页面读不到磁盘，凑不出「文件名 + 字节数 + mtime」这一组；真实拖入一定对得上。
+ * @param {File} file 拖入对象
+ * @param {string} target 候选绝对路径
+ * @returns {boolean} 三者一致时为 true
+ */
+function fileMatchesDisk(file, target) {
+  try {
+    const st = fs.statSync(target)
+    const name = String(file.name || '').normalize('NFC').toLowerCase()
+    const base = path.basename(target).normalize('NFC').toLowerCase()
+    if (!name || name !== base) return false
+    // lastModified 由宿主从磁盘 mtime 填；给 3s 容差覆盖各文件系统的取整
+    const mtime = Number(file.lastModified)
+    if (Number.isFinite(mtime) && Math.abs(mtime - st.mtimeMs) > 3000) return false
+    if (st.isDirectory()) return true
+    if (!st.isFile()) return false
+    return Number(file.size) === st.size
+  } catch (_) {
+    return false
+  }
+}
+
+/** 兼容分支只提醒一次，避免一次拖 20 个文件刷 20 行日志 */
+let warnedLegacyDrag = false
+
+/**
  * 把渲染层拖入的 File 还原成绝对路径，并登记为已授权。
- * Electron 32+ 移除了 File.path，退回 webUtils。
+ *
+ * 两条来源：
+ * 1. `webUtils.getPathForFile`（Electron ≥ 32，也就是 uTools 8.x）：可信来源，优先用；
+ * 2. `file.path`：**只在 webUtils 给不出路径时**兜底——7.x 没有 webUtils；
+ *    8.x 上 uTools 也可能把拖入对象重新包装过（它自己的插件商店界面也在读
+ *    `dataTransfer.files[n].path`）。这条必须过 `fileMatchesDisk`，
+ *    否则页面 `new File + 伪造 path` 就能换到任意文件。
+ *
+ * 顺序固定为「先确认是真实 File → 再取路径 → 取到才授权」；取不到路径（内存里 new 出来的
+ * File、对不上磁盘、非 Electron 环境）返回空串且不登记任何授权。
  * @param {File} file 拖入的文件对象
  * @returns {string} 绝对路径；取不到时空字符串
  */
 function pathForFile(file) {
-  if (!file) return ''
+  if (!isRealFile(file)) return ''
+  const webUtils = electronWebUtils()
   let p = ''
-  try {
-    if (typeof file.path === 'string' && file.path) p = file.path
-  } catch (_) {}
-  if (!p) {
+  if (webUtils) {
     try {
-      const { webUtils } = require('electron')
-      if (webUtils && typeof webUtils.getPathForFile === 'function') p = webUtils.getPathForFile(file) || ''
-    } catch (_) {}
+      p = webUtils.getPathForFile(file) || ''
+    } catch (_) {
+      p = ''
+    }
   }
-  if (p) guard.grantPaths([p])
+  if (!p) {
+    // 走不到 webUtils 的情况：7.x 根本没这个能力，8.x 上宿主也可能重包装过 File。
+    // 此时 file.path 是唯一线索，但它同时是页面能写的属性 —— 必须与磁盘对得上才认。
+    let legacy = ''
+    try {
+      if (typeof file.path === 'string') legacy = file.path
+    } catch (_) {
+      legacy = ''
+    }
+    if (legacy && fileMatchesDisk(file, legacy)) {
+      p = legacy
+      if (!warnedLegacyDrag) {
+        warnedLegacyDrag = true
+        console.warn('[utools-audio-toolbox] webUtils 未给出路径，拖入退回 File.path（已校验磁盘元信息）')
+      }
+    }
+  }
+  if (typeof p !== 'string' || !p) return ''
+  guard.grantPaths([p])
   return p
 }
 
@@ -74,8 +185,7 @@ function pathForFile(file) {
  * @returns {string[]} 选中的绝对路径
  */
 function chooseFiles(opts = {}) {
-  const api = utoolsApi()
-  if (typeof api.showOpenDialog !== 'function') return []
+  if (!host.showOpenDialog) return []
   const filters = Array.isArray(opts.filters) && opts.filters.length
     ? opts.filters
         .filter((f) => f && Array.isArray(f.extensions))
@@ -93,7 +203,7 @@ function chooseFiles(opts = {}) {
         { name: '视频', extensions: exts.VIDEO_EXTS },
         { name: '全部文件', extensions: ['*'] }
       ]
-  const res = api.showOpenDialog({
+  const res = host.showOpenDialog({
     title: String(opts.title || '选择音频 / 视频文件').slice(0, 80),
     filters: filters.length ? filters : [{ name: '全部文件', extensions: ['*'] }],
     properties: ['openFile', 'multiSelections']
@@ -109,15 +219,62 @@ function chooseFiles(opts = {}) {
  * @returns {string} 目录绝对路径；取消时空字符串
  */
 function chooseDir(title = '选择输出目录') {
-  const api = utoolsApi()
-  if (typeof api.showOpenDialog !== 'function') return ''
-  const res = api.showOpenDialog({
+  if (!host.showOpenDialog) return ''
+  const res = host.showOpenDialog({
     title: String(title).slice(0, 80),
     properties: ['openDirectory', 'createDirectory']
   })
   const dir = Array.isArray(res) && res.length ? res[0] : ''
-  if (dir) guard.grantWriteDir(dir)
+  if (dir) {
+    guard.grantWriteDir(dir)
+    // 只有这里挑过的目录才算「用户指定了输出位置」，才允许被持久化
+    pickedOutputDirs.add(path.resolve(dir))
+  }
   return dir
+}
+
+/**
+ * 让用户在系统文件选择框里挑一个 ffmpeg 可执行文件，校验后加入候选列表。
+ * 路径只能由 preload 自己弹框产生：页面没有「直传任意路径」的入口。
+ * 否则页面一次调用就能让插件去执行磁盘上任意叫 ffmpeg 的可执行文件
+ * （validatePath 会先跑目标文件的 -version，通过后还会持久化成本机配置）。
+ * @returns {Promise<object>} addExtra 的结果；用户取消时 {ok: false, canceled: true}
+ */
+async function pickFfmpeg() {
+  if (!host.showOpenDialog) return { ok: false, error: '当前环境不支持文件选择框' }
+  let picked = ''
+  try {
+    const res = host.showOpenDialog({
+      title: '选择 ffmpeg 可执行文件',
+      filters: [{ name: '全部文件', extensions: ['*'] }],
+      properties: ['openFile']
+    })
+    picked = Array.isArray(res) && res.length ? String(res[0] || '') : ''
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || '选择失败' }
+  }
+  if (!picked) return { ok: false, canceled: true }
+  return binaries.addExtra(picked)
+}
+
+/**
+ * 宿主「带文件进入」payload 里的这条路径值不值得授权。
+ *
+ * 这条链路没法证明调用者就是宿主：uTools 把派发器挂在页面同样摸得到的
+ * `utools.__event__` 上，页面脚本伪造一次 enter 事件就能喂进任意 `{path}`。
+ * 既然证明不了来源，就把它能换到的权限压到插件真正需要的范围：
+ * 存在的目录，或扩展名属于 `MEDIA_EXT_SET` 的真实文件。其余一律丢弃。
+ * @param {string} target 绝对路径
+ * @returns {boolean} 可以登记进白名单时为 true
+ */
+function isEnterGrantable(target) {
+  try {
+    const st = fs.statSync(target)
+    if (st.isDirectory()) return true
+    return st.isFile() && MEDIA_EXT_SET.has(fileExtOf(target))
+  } catch (_) {
+    return false
+  }
 }
 
 /**
@@ -130,7 +287,18 @@ function chooseDir(title = '选择输出目录') {
 function enterPathsOf(action) {
   if (!action || (action.type !== 'files' && action.type !== 'over')) return []
   const raw = Array.isArray(action.payload) ? action.payload : [action.payload]
-  return raw.map((p) => (p && typeof p.path === 'string' ? p.path : '')).filter(Boolean)
+  // 一次进入最多认这么多条：下面每条都要 statSync + realpath，页面伪造超长数组会卡住界面
+  const out = []
+  for (const item of raw.slice(0, MAX_ENTER_ITEMS)) {
+    const path = item && typeof item.path === 'string' ? item.path : ''
+    if (!path) continue
+    if (!isEnterGrantable(path)) {
+      console.warn('[utools-audio-toolbox] 忽略与插件声明不符的进入路径：', path)
+      continue
+    }
+    out.push(path)
+  }
+  return out
 }
 
 /** 页面订阅回调（同一时刻只有一个，页面重新挂载会覆盖） */
@@ -160,6 +328,11 @@ function deliverEnter(list) {
  * 后注册的直接覆盖先注册的。preload 与页面各注册一次的话，两者只有一个会收到事件：
  * 要么 preload 拿不到 payload（授权失效，文件加不进来），要么页面拿不到（列表不更新）。
  * 所以由 preload 独占监听并转发，页面只能用 onEnterFiles 订阅，不要自己再调宿主接口。
+ *
+ * **信任边界**：同一个单槽实现意味着 `window.utools.__event__` 对页面可见，页面脚本
+ * 能自己调一次派发器伪造「带文件进入」。插件侧无法证明调用者身份，只能把这条链路
+ * 能换到的权限压到 `isEnterGrantable`（存在的目录 / 媒体扩展名的真实文件）。
+ * 真要根治得宿主提供不可从页面访问的派发通道。
  * @param {object} action 宿主事件
  * @returns {void}
  */
@@ -200,8 +373,7 @@ function openInFolder(target) {
     console.warn('[utools-audio-toolbox] openInFolder 被拒绝：', res.message)
     return false
   }
-  const api = utoolsApi()
-  if (typeof api.shellShowItemInFolder === 'function') api.shellShowItemInFolder(res.path)
+  if (host.shellShowItemInFolder) host.shellShowItemInFolder(res.path)
   return true
 }
 
@@ -216,8 +388,15 @@ function openPath(target) {
     console.warn('[utools-audio-toolbox] openPath 被拒绝：', (res && res.message) || '不是文件')
     return false
   }
-  const api = utoolsApi()
-  if (typeof api.shellOpenPath === 'function') api.shellOpenPath(res.path)
+  // 只放行媒体：拖入过一个目录后，目录里的任意文件都能过 assertOpen，
+  // 而「用默认程序打开」一个脚本等于执行它。扩展名白名单复用 shared/exts.json
+  const ext = fileExtOf(res.path)
+  if (!MEDIA_EXT_SET.has(ext)) {
+    console.warn('[utools-audio-toolbox] openPath 被拒绝：只允许打开媒体文件（收到 .' + ext + '）')
+    return false
+  }
+  if (!host.shellOpenPath) return false
+  host.shellOpenPath(res.path)
   return true
 }
 
@@ -238,11 +417,10 @@ function openExternal(url) {
   if (u.protocol !== 'https:') return false
   if (u.username || u.password) return false
   if (u.port && u.port !== '443') return false
-  const host = u.hostname.toLowerCase().replace(/\.$/, '')
-  if (!EXTERNAL_HOSTS.has(host)) return false
-  const api = utoolsApi()
-  if (typeof api.shellOpenExternal !== 'function') return false
-  api.shellOpenExternal(u.href)
+  const hostName = u.hostname.toLowerCase().replace(/\.$/, '')
+  if (!EXTERNAL_HOSTS.has(hostName)) return false
+  if (!host.shellOpenExternal) return false
+  host.shellOpenExternal(u.href)
   return true
 }
 
@@ -426,8 +604,7 @@ async function renderPreviewGuarded(opts = {}) {
  * @returns {void} 无返回值
  */
 function notify(body) {
-  const api = utoolsApi()
-  if (typeof api.showNotification === 'function') api.showNotification(String(body || '').slice(0, 500))
+  if (host.showNotification) host.showNotification(String(body || '').slice(0, 500))
 }
 
 /**
@@ -436,11 +613,9 @@ function notify(body) {
  * @returns {boolean} 是否成功
  */
 function copyText(text) {
-  const api = utoolsApi()
   const value = String(text || '')
   if (value.length > 1024 * 1024) return false
-  if (typeof api.copyText === 'function') return api.copyText(value)
-  return false
+  return host.copyText ? Boolean(host.copyText(value)) : false
 }
 
 /**
@@ -518,10 +693,10 @@ window.audioServices = {
   refreshBinaries: () => binaries.refresh(),
   /** 设置弹窗：列出机器上所有可用的 ffmpeg（异步，结果缓存 5 分钟） */
   scanBinaries: (force) => binaries.scan(Boolean(force)),
-  /** 设置弹窗：切换用哪个（custom 会先校验路径与版本，失败返回 {ok:false}） */
+  /** 设置弹窗：切换用哪个（custom 只接受 scan 候选或本次选过的路径，再校验版本） */
   setFfmpegPreference: (pref) => binaries.setPreference(pref || {}),
-  /** 设置弹窗：手动添加路径到列表（会先校验文件名、可执行性与版本） */
-  addFfmpegPath: (target) => binaries.addExtra(target),
+  /** 设置弹窗：弹选择框挑一个 ffmpeg 加入列表（路径只能来自对话框，页面不能直传） */
+  pickFfmpeg,
   removeFfmpegPath: (target) => binaries.removeExtra(target),
 
   // 系统
@@ -540,10 +715,15 @@ window.audioServices = {
 
 /**
  * 桥接层的 setConfig：outputDir 只在可信时才写入。
- * 审核整改：渲染层不能再靠 setConfig({outputDir:'/任意路径'}) 给下个会话发写白名单通行证。
- * 可信 = 本次会话已由 chooseDir / showOpenDialog 授权（assertWriteDir 通过），
- * 或与当前已存的值完全一致（页面把持久化配置原样回传，不构成新扩权）；
- * 其余一律丢弃，不落地。空串表示「清掉自定义目录」，放行。
+ *
+ * 审核意见：渲染层不能靠 setConfig({outputDir:'/任意路径'}) 给下个会话发写白名单通行证。
+ * 可信只有两种：本次会话**通过选择框挑过**的目录（`pickedOutputDirs`），
+ * 或与当前已存的值完全一致（页面把持久化配置原样回传，不构成新扩权）。
+ *
+ * 不要退回 `guard.assertWriteDir(dir).ok`：那个判据认所有写目录，其中还包括
+ * 「被拖入文件的父目录」——页面只要让用户拖过一次某目录里的文件，就能把它写成
+ * 永久的 outputDir，下个会话启动即获得写权限，等于零手势扩权。
+ * 空串表示「清掉自定义目录」，放行。
  * @param {object} patch 配置增量
  * @returns {object} 更新后的完整配置
  */
@@ -551,11 +731,12 @@ function setConfigGuarded(patch) {
   const incoming = { ...(patch || {}) }
   if (incoming.outputDir !== undefined) {
     const dir = String(incoming.outputDir || '')
-    const trusted =
-      !dir ||
-      dir === (getConfig().outputDir || '') ||
-      guard.assertWriteDir(dir).ok
-    if (!trusted) delete incoming.outputDir
+    const picked = Boolean(dir) && pickedOutputDirs.has(path.resolve(dir))
+    const same = dir === (getConfig().outputDir || '')
+    if (!picked && !same) {
+      console.warn('[utools-audio-toolbox] setConfigGuarded 丢弃未经选择框确认的 outputDir：', dir)
+      delete incoming.outputDir
+    }
   }
   return setConfig(incoming)
 }
@@ -576,7 +757,6 @@ try {
 
 // 宿主 onPluginEnter 是单槽赋值，整个插件只在这里注册；页面通过 onEnterFiles 订阅。
 // 必须在模块加载时就注册：preload 先于页面脚本执行，晚注册会被页面覆盖（或漏掉首次事件）。
-const hostApi = utoolsApi()
-if (typeof hostApi.onPluginEnter === 'function') hostApi.onPluginEnter(handlePluginEnter)
+if (host.onPluginEnter) host.onPluginEnter(handlePluginEnter)
 
 console.log(`[utools-audio-toolbox] preload v${VERSION} ready`)

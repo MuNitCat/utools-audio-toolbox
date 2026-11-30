@@ -82,7 +82,7 @@ const PKG_CMD = {
 }
 
 /**
- * FFmpeg 设置弹窗：扫描/切换/手动添加可执行路径。
+ * FFmpeg 设置弹窗：扫描 / 切换 / 用选择框添加可执行文件。
  * 所有动作都以 preload 的能力检测为前提（preload 不热更新，旧版本可能没有这些方法）。
  * @param {{open: boolean, onClose: () => void, onChange?: (info: object) => void}} props
  * @returns {JSX.Element|null} 关闭时返回 null
@@ -92,7 +92,6 @@ export default function FfmpegModal({ open, onClose, onChange }) {
   const [summary, setSummary] = useState(null)
   const [items, setItems] = useState(null)
   const [busy, setBusy] = useState(false)
-  const [manual, setManual] = useState('')
   const [hint, setHint] = useState(null) // { kind: 'error'|'ok', text }
   const [stale, setStale] = useState(false)
   const [hoverDl, setHoverDl] = useState(-1)
@@ -154,7 +153,6 @@ export default function FfmpegModal({ open, onClose, onChange }) {
     }
     if (open) {
       setHint(null)
-      setManual('')
       refresh()
     }
     return () => {
@@ -183,17 +181,22 @@ export default function FfmpegModal({ open, onClose, onChange }) {
     }
   }
 
-  const addManual = async () => {
+  /**
+   * 选择并添加一个自定义 ffmpeg。
+   * 路径只能由 preload 弹选择框产生（pickFfmpeg 内部校验后才会落地），
+   * 页面没有「直传路径」的入口——否则等于让插件执行任意可执行文件。
+   * @returns {Promise<void>} 无返回值
+   */
+  const addPicked = async () => {
     if (!api) return
-    const value = manual.trim()
-    if (!value) return
-    if (typeof api.addFfmpegPath !== 'function') {
+    if (typeof api.pickFfmpeg !== 'function') {
       setHint({ kind: 'error', text: 'preload 未更新，暂不支持添加路径；请完全退出插件后重新进入。' })
       return
     }
     setBusy(true)
     try {
-      const res = await api.addFfmpegPath(value)
+      const res = await api.pickFfmpeg()
+      if (res && res.canceled) return
       if (!res || !res.ok) {
         setHint({ kind: 'error', text: (res && res.error) || '路径不可用' })
         return
@@ -201,7 +204,6 @@ export default function FfmpegModal({ open, onClose, onChange }) {
       setItems(withHost(res.items, false))
       setStale(false)
       setSummary(await (api.getBinariesAsync ? api.getBinariesAsync() : api.getBinaries()))
-      setManual('')
       setHint({ kind: 'ok', text: `已添加 ${res.version}：${res.path}` })
     } catch (err) {
       setHint({ kind: 'error', text: (err && err.message) || '添加失败' })
@@ -320,43 +322,14 @@ export default function FfmpegModal({ open, onClose, onChange }) {
               添加自定义路径
               <span
                 className={`ff-title-tip on${hint ? (hint.kind === 'error' ? ' danger' : ' ok') : ''}`}
-                title={hint ? hint.text : '可填可执行文件，也可填它所在的目录；添加前会先验证能否运行'}
+                title={hint ? hint.text : '通过系统选择框挑一个 ffmpeg 可执行文件；添加前会先验证能否运行'}
               >
-                {hint ? hint.text : '可填可执行文件，也可填它所在的目录；添加前会先验证能否运行'}
+                {hint ? hint.text : '通过系统选择框挑一个 ffmpeg 可执行文件；添加前会先验证能否运行'}
               </span>
             </div>
             <div className="ff-add">
-              <input
-                className="input"
-                placeholder="/usr/local/bin/ffmpeg"
-                value={manual}
-                onChange={(e) => {
-                  setManual(e.target.value)
-                  setHint(null)
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') addManual()
-                }}
-              />
-              <button
-                className="btn-ghost"
-                onClick={() => {
-                  const picked = api
-                    ? api.chooseFiles({
-                        title: '选择 ffmpeg 可执行文件',
-                        filters: [{ name: '所有文件', extensions: ['*'] }]
-                      })
-                    : []
-                  if (picked && picked.length) {
-                    setManual(picked[0])
-                    setHint(null)
-                  }
-                }}
-              >
-                浏览
-              </button>
-              <button className="btn-primary" disabled={!manual.trim()} onClick={addManual}>
-                添加
+              <button className="btn-primary" disabled={busy} onClick={addPicked}>
+                选择文件…
               </button>
             </div>
           </div>

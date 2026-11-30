@@ -21,14 +21,16 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const host = require('./host')
 
 const KEY = 'utools-audio-toolbox:config'
 const LOCAL_FILE = 'config.local.json'
 /**
- * 本机配置格式版本。v2：丢弃 v1 可能由老版本渲染层任意写入的 outputDir
- * （见 upgradeLocal / migrate 的说明）。
+ * 本机配置格式版本。v2：丢弃 v1 可能由老版本渲染层任意写入的 outputDir。
+ * v3：一并丢弃 ffmpegPath / ffmpegMode / ffmpegExtras —— 老版本 addFfmpegPath
+ * 允许渲染层直传路径，这些值无法证明来自用户手势（见 upgradeLocal / migrate）。
  */
-const LOCAL_VERSION = 2
+const LOCAL_VERSION = 3
 
 /** 同步库单次写入的体积上限（JSON 字节数）：配置是偏好不是数据库 */
 const MAX_SYNC_BYTES = 8 * 1024
@@ -106,12 +108,14 @@ const LOCAL_SCHEMA = {
 const LOCAL_KEYS = Object.keys(LOCAL_SCHEMA)
 
 /**
- * 迁移时允许从同步库搬到本机的键。**outputDir 不在其中**：
- * 老版本的 setConfig 不校验路径，同步库里的这个值无法证明来自用户手势，
- * 而启动时会拿它恢复写白名单（审核意见 #2），所以宁可丢弃让用户重选。
+ * 迁移时允许从同步库搬到本机的键。**outputDir 与 ffmpeg 三键都不在其中**：
+ * 老版本的 setConfig 不校验路径、老版本的 addFfmpegPath 允许渲染层直传路径，
+ * 同步库里的这些值都无法证明来自用户手势 —— outputDir 决定写白名单、
+ * ffmpegPath 决定「运行哪个可执行文件」（validatePath 会执行它读 -version），
+ * 所以宁可丢弃让用户重选一次。
  * artistHistory 老版本存在云端，搬回本机后从同步库里删掉（用户要求：只在本地）。
  */
-const MIGRATE_KEYS = ['ffmpegPath', 'ffmpegMode', 'ffmpegExtras', 'artistHistory']
+const MIGRATE_KEYS = ['artistHistory']
 
 /** 本机文件的缓存：目录只用探测一次 */
 let localCache = { dir: '', file: '', available: false, ready: false }
@@ -208,18 +212,11 @@ function pickValid(raw, schema) {
 }
 
 /**
- * @returns {object} uTools 宿主对象
- */
-function utoolsApi() {
-  return (typeof window !== 'undefined' ? window.utools : globalThis.utools) || {}
-}
-
-/**
+ * 同步库句柄：来自 lib/host 的冻结副本，页面改写 utools.dbStorage 影响不到这里。
  * @returns {object|null} dbStorage 实例；宿主没提供时为 null
  */
 function storage() {
-  const api = utoolsApi()
-  return api.dbStorage || null
+  return host.dbStorage
 }
 
 /**
@@ -250,12 +247,11 @@ function probeDir(dir) {
  */
 function resolveLocal() {
   if (localCache.ready) return localCache
-  const api = utoolsApi()
   const candidates = []
   try {
-    if (typeof api.getPath === 'function') {
-      candidates.push(api.getPath('userData') || '')
-      const appData = api.getPath('appData') || ''
+    if (host.getPath) {
+      candidates.push(host.getPath('userData') || '')
+      const appData = host.getPath('appData') || ''
       if (appData) candidates.push(path.join(appData, 'utools-audio-toolbox'))
     }
   } catch (_) {}
@@ -280,16 +276,23 @@ function localStateDir() {
 }
 
 /**
- * 本机配置版本升级：v1 时代 outputDir 可能是老版本渲染层任意写入的（setConfig 当年不校验），
- * 而启动时会拿它恢复写白名单——等于让一个无法证明来源的路径长期持有写权限。
- * 升到 v2 时一律丢掉 outputDir，用户重新选一次即可；ffmpeg 三键不受影响。
+ * 本机配置版本升级：无法证明来源的路径一律丢掉，让用户重新选一次。
+ *
+ * - `outputDir`：v1 时代 setConfig 不校验路径，启动时会拿它恢复写白名单（审核意见 #2）
+ * - `ffmpegPath` / `ffmpegMode` / `ffmpegExtras`：v3 之前 addFfmpegPath 允许渲染层直传路径，
+ *   而 validatePath 会**执行**这个文件读 -version，之后还拿它转码
+ * - 版本号缺失也按旧版处理：老文件可能根本没写过 version
+ *
  * @param {object} raw 本机配置原始对象
  * @returns {object} 归正后的副本（不落盘，下次写入时自然升级）
  */
 function upgradeLocal(raw) {
   const next = raw && typeof raw === 'object' ? { ...raw } : {}
-  if (next.version && next.version !== LOCAL_VERSION) {
+  if (next.version !== LOCAL_VERSION) {
     delete next.outputDir
+    delete next.ffmpegPath
+    delete next.ffmpegMode
+    delete next.ffmpegExtras
     next.version = LOCAL_VERSION
   }
   return next
@@ -361,12 +364,13 @@ function readSyncRaw() {
 
 /**
  * 一次性迁移：老版本把 ffmpeg 三键、outputDir、artistHistory 写进了同步库。
- * 这里把**可证明来源**的键搬到本机文件，并从同步库删掉整组本机键。
+ * 这里把**可证明来源**的键搬到本机，并从同步库删掉整组本机键。
  *
- * - `ffmpeg*` / `artistHistory`：搬到本机（用户要求艺术家历史只在本地，别再上云）
+ * - `artistHistory`：搬到本机（用户要求艺术家历史只在本地，别再上云）
  * - 本机已有的键不覆盖：云端旧值不该盖掉本机新值
- * - `outputDir` 永不搬：老版本 setConfig 不校验路径，这个值无法证明来自用户手势，
- *   而启动时会拿它恢复写白名单（审核意见 #2），宁可丢弃让用户重选
+ * - `outputDir` / `ffmpegPath` / `ffmpegMode` / `ffmpegExtras` 永不搬：
+ *   老版本的 setConfig / addFfmpegPath 都不校验来源，这些路径分别决定写白名单与
+ *   「运行哪个可执行文件」，宁可丢弃让用户重选
  *
  * 不再用「本机文件已有 version 就跳过」的早退：artistHistory 是后加的迁移项，
  * 已经迁移过一次的用户同步库里仍然留着它，必须再清一次。
