@@ -116,22 +116,37 @@ export default function MainPage() {
   const lastOutput = [...tasks].reverse().find((t) => t.status === 'done' && t.output)
 
   const updateParam = (key, value) => setParams((prev) => ({ ...prev, [key]: value }))
+  /**
+   * 把设置写进 preload。outputDir 未经选择框确认时会被丢掉，
+   * 返回值里的 rejected 是唯一信号：界面要说出来，并把目录显示改回实际保存的值。
+   * @param {object} patch 交给 setConfigGuarded 的增量
+   * @returns {void} 无返回值
+   */
+  const persistSettings = (patch) => {
+    const api = window.audioServices
+    if (!api || typeof api.setConfigGuarded !== 'function') return
+    let saved
+    try {
+      saved = api.setConfigGuarded(patch)
+    } catch (_) {
+      return
+    }
+    const rejected = saved && Array.isArray(saved.rejected) ? saved.rejected : []
+    if (!rejected.includes('outputDir')) return
+    toast('输出目录没有经过选择框确认，这次没有保存。请重新选择。', 'error')
+    setSettings((prev) => ({ ...prev, dir: (saved && saved.outputDir) || '' }))
+  }
   const updateSettings = (patch) => {
     // 副作用放在 updater 外面，避免 StrictMode 下重复写配置
     const next = { ...settings, ...patch }
     setSettings(next)
-    const api = window.audioServices
-    if (api) {
-      try {
-        api.setConfigGuarded({
-          outputMode: next.mode,
-          outputDir: next.dir,
-          overwrite: next.overwrite,
-          concurrency: next.parallel,
-          hiddenFeatures: next.hiddenFeatures
-        })
-      } catch (_) {}
-    }
+    persistSettings({
+      outputMode: next.mode,
+      outputDir: next.dir,
+      overwrite: next.overwrite,
+      concurrency: next.parallel,
+      hiddenFeatures: next.hiddenFeatures
+    })
   }
 
   const openOutputDir = () => {
@@ -165,15 +180,12 @@ export default function MainPage() {
       // 执行成功才记，避免误触也写进历史
       if (featureId === 'metadata' && params.artist) rememberArtist(params.artist)
 
-      const api = window.audioServices
-      if (api) {
-        api.setConfigGuarded({
-          outputMode: settings.mode,
-          outputDir: settings.dir,
-          overwrite: settings.overwrite,
-          lastFeature: featureId
-        })
-      }
+      persistSettings({
+        outputMode: settings.mode,
+        outputDir: settings.dir,
+        overwrite: settings.overwrite,
+        lastFeature: featureId
+      })
     } catch (err) {
       toast(err && err.message ? err.message : '启动失败', 'error')
     }

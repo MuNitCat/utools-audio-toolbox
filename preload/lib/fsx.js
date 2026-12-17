@@ -20,6 +20,16 @@ const MAX_CONCAT_ENTRIES = 200
 const MIN_TEMP_AGE = 60 * 1000
 const MAX_TEMP_AGE = 30 * 24 * 3600 * 1000
 const DEFAULT_TEMP_AGE = 24 * 3600 * 1000
+/** 单次列举条数：页面传更大也被夹住，避免一次把整棵目录树拉进内存 */
+const MAX_LIST = 20000
+const DEFAULT_LIST = 5000
+/**
+ * 递归深度上限（子目录层数）。拖入的音乐目录一般 2～4 层；
+ * 再深多半是误扫，同步走下去会把渲染进程卡住。页面传更大也夹回这里。
+ */
+const MAX_LIST_DEPTH = 8
+/** 每看过这么多条目就让出一次事件循环，大目录时界面仍能响应 */
+const LIST_YIELD_EVERY = 200
 
 /** UI 可显示、可读成 data URL 的图片扩展名 */
 const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'])
@@ -182,35 +192,54 @@ function cleanupTemp(maxAgeMs = DEFAULT_TEMP_AGE) {
 
 /**
  * 递归列出目录下的音频与视频文件。只允许已授权目录。
+ *
+ * 异步分批：preload 跑在渲染进程里，`readdirSync` 递归遇到文件多或层级深的目录
+ * 会把界面卡住。这里改用异步读取，每 `LIST_YIELD_EVERY` 条让出一次事件循环，
+ * 并且把递归深度夹到 `MAX_LIST_DEPTH`。
  * @param {string} dir 绝对路径
- * @param {{recursive?: boolean, exts?: string[], limit?: number}} [opts]
- * @returns {string[]} 排序后的绝对路径；目录未授权时返回空数组
+ * @param {{recursive?: boolean, exts?: string[], limit?: number, maxDepth?: number}} [opts] recursive 为 false 时只看这一层；maxDepth 是最多再进入的子目录层数，默认且最大为 8
+ * @returns {Promise<string[]>} 排序后的绝对路径；目录未授权时 resolve 空数组
  */
-function listMedia(dir, opts = {}) {
+async function listMedia(dir, opts = {}) {
   const allowed = guard.assertReadDir(dir)
   if (!allowed.ok) {
     console.warn('[utools-audio-toolbox] listMedia 被拒绝：', allowed.message)
     return []
   }
   const { recursive = true, exts = MEDIA_EXTS } = opts
-  const limit = Math.min(20000, Math.max(1, Number(opts.limit) || 5000))
+  const limit = Math.min(MAX_LIST, Math.max(1, Number(opts.limit) || DEFAULT_LIST))
+  // 深度从调用方给的那一层往下数。不递归时停在这一层；给了非法值就用默认上限。
+  const asked = Number(opts.maxDepth)
+  const maxDepth = !recursive ? 0 : Math.min(MAX_LIST_DEPTH, Math.max(0, Number.isFinite(asked) ? Math.floor(asked) : MAX_LIST_DEPTH))
   const allow = new Set(exts.map((e) => String(e).replace(/^\./, '').toLowerCase()))
   const out = []
+  let seen = 0
 
-  const walk = (current) => {
+  /**
+   * @param {string} current 当前目录
+   * @param {number} depth 已经向下走了几层（0 是用户点名的那一层）
+   * @returns {Promise<void>} 扫完这一支后 resolve
+   */
+  const walk = async (current, depth) => {
     if (out.length >= limit) return
     let entries = []
     try {
-      entries = fs.readdirSync(current, { withFileTypes: true })
+      entries = await fs.promises.readdir(current, { withFileTypes: true })
     } catch (_) {
       return
     }
     for (const entry of entries) {
       if (out.length >= limit) return
       if (entry.name.startsWith('.')) continue
+      seen += 1
+      // 大目录的 JS 循环本身也会占住渲染进程，隔一段把控制权交回去
+      if (seen % LIST_YIELD_EVERY === 0) {
+        await new Promise((resolve) => setImmediate(resolve))
+        if (out.length >= limit) return
+      }
       const full = path.join(current, entry.name)
       if (entry.isDirectory()) {
-        if (recursive) walk(full)
+        if (depth < maxDepth) await walk(full, depth + 1)
         continue
       }
       const ext = path.extname(entry.name).replace(/^\./, '').toLowerCase()
@@ -218,7 +247,7 @@ function listMedia(dir, opts = {}) {
     }
   }
 
-  walk(allowed.path)
+  await walk(allowed.path, 0)
   return out.sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
 }
 

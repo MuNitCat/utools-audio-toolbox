@@ -1,3 +1,15 @@
+# 2026.11.30
+「音频批量处理」1.0.0 审核意见如下，请按「必须整改」修改后重新提交。
+
+必须整改：
+1. preload/index.js:114-129、149-181（fileMatchesDisk / pathForFile）：上一轮要求删除的 file.path 快捷分支仍然保留，而且可以被绕过。页面用 new File([], 'Documents') 得到一个真实 File，把 path 设为任意目录（例如 /Users/xxx/Documents），再把 lastModified 定义成 undefined，fileMatchesDisk 里 Number(undefined) 得到 NaN，mtime 校验被整段跳过；目录分支又不校验 size，只比对 basename 就返回 true，随后 guard.grantPaths 把该目录登记为可读可写。结果是页面仍能不经任何用户手势拿到任意目录的文件枚举与写入权限。请按上一轮要求删掉 file.path 分支：只用 webUtils.getPathForFile(file) 取路径，取不到就返回空串且不登记任何授权，不要用磁盘元信息给页面传入的路径做兜底。
+2. preload/index.js:270-285、287-306、339-345（isEnterGrantable / enterPathsOf / handlePluginEnter）：带文件进入的授权只校验路径存在且是目录或媒体扩展名文件，而代码注释自己也说明宿主派发器挂在页面可访问的 utools.__event__ 上。页面只要调一次 window.utools.__event__.onPluginEnter({type:'files',payload:[{path:'/Users/xxx'}]})，isEnterGrantable 对任意存在的目录都返回 true，handlePluginEnter 随即 guard.grantPaths 把该目录登记为可读可写，白名单再次由渲染层自行扩权。请把这条链路收紧为：只接受扩展名在 plugin.json 声明范围内的真实文件，拒绝目录；进入文件只授予读权限，不授予写权限；输出目录继续只由 chooseDir / showOpenDialog 授权。
+
+建议整改：
+1. preload/lib/fsx.js:189-224（listMedia）：在 preload 里用 readdirSync 同步递归，默认上限 5000 条，遇到文件多或层级深的目录会阻塞渲染进程。建议改为异步分批、限制递归深度，或由前端按目录逐层请求。
+2. preload 仍承载较多可以放在前端的业务逻辑（probe.js 的 stderr 解析、config.js 的键表归正、previewer.js 的参数拼装）。建议把这些解析与拼装移到前端，preload 只保留进程、文件与白名单能力封装。
+3. preload/index.js:730-741（setConfigGuarded）：未经选择框确认的 outputDir 会被静默删除，前端只拿到合并后的配置，无法知道这次写入被丢弃。建议返回被拒字段或错误标记，让界面提示用户重新选择输出目录。
+
 
 # 2026.11.27
 

@@ -1,24 +1,36 @@
 /**
  * `pathForFile` 的取路径策略断言。
  *
- * 背景：审核要求「只认真实 File + webUtils.getPathForFile」，但那是 Electron ≥ 32 的能力。
- * uTools 7.x 跑在 Electron 22 上，**根本没有 webUtils**，`File.path` 是唯一来源
- * （uTools 自己的插件商店界面也是读 `dataTransfer.files[n].path`）。
- * 所以 preload 走两条通道：有 webUtils 就用它；没有才退回 `file.path`，
- * 且必须「文件名 + 字节数 + mtime」与磁盘一致 —— 页面能 new File 并挂 path，但读不到磁盘。
+ * 审核要求：拖入路径**只能**来自 `webUtils.getPathForFile(file)`，页面上挂的 `file.path`
+ * 一律不作数，也不许拿磁盘元信息（名字 / size / mtime）给它做兜底。
  *
- * 本脚本模拟「宿主没有 webUtils」（Electron 22），锁住兼容分支：
- * 1. 真实拖入的 File 能还原路径并授权
- * 2. 页面 `new File` + 伪造 path（名字 / 大小 / mtime 任一不符）、以及 `{path}` 普通对象，一律拒绝且不授权
+ * 历史故障（doc/review-list.md 第 1 条）：旧实现留了 `file.path` 兜底分支 + `fileMatchesDisk` 校验，
+ * 页面可以
+ *   1. `new File([], 'Documents')` 拿到一个**真** File；
+ *   2. 把 `path` 指到 `/Users/xxx/Documents`；
+ *   3. 把 `lastModified` 定义成 `undefined` → `Number(undefined)` 是 `NaN` → mtime 校验整段跳过；
+ *   4. 目录分支又不比对 size → 只比 basename 就 `return true`；
+ * 于是 `grantPaths` 把整个目录登记成可读可写，页面零手势拿到目录枚举 + 写入权限。
+ *
+ * 本脚本分两段跑（都要绿）：
+ * - `web`（默认）：有 webUtils。只认它给出的路径；带上 `path` / 伪元信息的 File 一律空串且不授权。
+ * - `no-web`（子进程）：模拟宿主根本没有 webUtils。此时**也不退回** `file.path`，
+ *   哪怕元信息与磁盘完全一致 —— 拖入失效是已知代价，不能换成白名单可被页面写。
  *
  * 直接 node scripts/check/path-for-file.test.mjs 运行，不依赖测试框架。
  */
 import Module, { createRequire } from 'node:module'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
+const selfPath = fileURLToPath(import.meta.url)
+
+/** 子进程模式：没有 webUtils（等价 uTools 7.x / Electron 22） */
+const NO_WEBUTILS = process.argv.includes('--no-web-utils')
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pathfile-test-'))
 process.env.HOME = root
@@ -27,12 +39,17 @@ process.env.USERPROFILE = root
 process.env.AUDIO_BATCH_NO_WARMUP = '1'
 
 /**
- * 把 electron 模块换成空对象：等价于 Electron 22（没有 webUtils），
- * 这样 preload 会走 File.path 兼容分支。
+ * electron 打桩。
+ * - web 模式：`getPathForFile` 读 File 上的 `__testPath`，等价于 Electron 内部那张 File↔磁盘映射表。
+ * - no-web 模式：返回 `{}`，等价于 Electron 22（连 webUtils 都没有）。
+ * 只拦 'electron' 这一个 specifier。
  */
 const origLoad = Module._load
 Module._load = function (request, ...rest) {
-  if (request === 'electron') return {}
+  if (request === 'electron') {
+    if (NO_WEBUTILS) return {}
+    return { webUtils: { getPathForFile: (file) => (file && file.__testPath) || '' } }
+  }
   return origLoad.call(this, request, ...rest)
 }
 
@@ -58,69 +75,82 @@ const ok = (name, cond, detail = '') => (cond ? (pass += 1) : fails.push(`${name
 
 ok('preload 加载', Boolean(api && api.pathForFile), 'audioServices 为空')
 
-/* ---------------- 1. 真实拖入：File 元信息与磁盘一致 ---------------- */
+if (!NO_WEBUTILS) {
+  /* ---------------- 1. 有 webUtils：只有它能给路径 ---------------- */
 
-const real = path.join(work, 'song.mp3')
-fs.writeFileSync(real, 'abcdef')
-const realStat = fs.statSync(real)
+  const real = path.join(work, 'song.mp3')
+  fs.writeFileSync(real, 'abcdef')
 
-/** 造一个「像宿主给的真 File」：名字/大小/mtime 都与磁盘一致，再挂上 path */
-const dragged = new File(['abcdef'], 'song.mp3', { lastModified: realStat.mtimeMs })
-dragged.path = real
+  const dragged = new File(['abcdef'], 'song.mp3')
+  dragged.__testPath = real
+  ok('真实拖入能还原路径', api.pathForFile(dragged) === real, String(api.pathForFile(dragged)))
+  ok('真实拖入获得读授权', guard.assertReadFile(real).ok === true)
+  ok('真实拖入的父目录获得写授权', guard.assertWriteDir(work).ok === true)
 
-ok('真实拖入能还原路径', api.pathForFile(dragged) === real, String(api.pathForFile(dragged)))
-ok('真实拖入获得读授权', guard.assertReadFile(real).ok === true)
-ok('真实拖入的父目录获得写授权', guard.assertWriteDir(work).ok === true)
+  /* ---------------- 2. 审核报告里的那组绕过：一律拒绝 ---------------- */
 
-/* ---------------- 2. 伪造路径一律拒绝 ---------------- */
+  // ① 真 File + path 指到目录 + lastModified 抹成 undefined（旧实现整段跳过 mtime 校验）
+  const victimDir = path.join(outside, 'Documents')
+  fs.mkdirSync(victimDir, { recursive: true })
+  const forgedDir = new File([], 'Documents')
+  forgedDir.path = victimDir
+  Object.defineProperty(forgedDir, 'lastModified', { value: undefined })
+  ok('真 File + 目录 path + undefined mtime 被拒', api.pathForFile(forgedDir) === '')
+  ok('该目录没有被登记为可读', guard.assertReadDir(victimDir).ok === false)
+  ok('该目录没有被登记为可写', guard.assertWriteDir(victimDir).ok === false)
 
-const secret = path.join(outside, 'id_rsa')
-fs.writeFileSync(secret, 'abcdef')
-// 把 mtime 挪到 1 小时前：页面猜不中这个时间点
-const old = new Date(Date.now() - 3600 * 1000)
-fs.utimesSync(secret, old, old)
-const secretStat = fs.statSync(secret)
+  // ② 真 File + path 指到真实文件 + 元信息与磁盘完全一致（名字 / size / mtime 都对得上）
+  //    这是旧 `fileMatchesDisk` 会放行的输入：现在也必须拒绝，因为 path 来自页面而非宿主。
+  const secret = path.join(outside, 'id_rsa')
+  fs.writeFileSync(secret, 'abcdef')
+  const secretStat = fs.statSync(secret)
+  const forgedFile = new File(['abcdef'], 'id_rsa', { lastModified: secretStat.mtimeMs })
+  forgedFile.path = secret
+  ok('元信息全对的伪造 path 仍被拒', api.pathForFile(forgedFile) === '')
+  ok('伪造路径未获得读授权', guard.assertReadFile(secret).ok === false)
+  ok('伪造路径的父目录未获得写授权', guard.assertWriteDir(outside).ok === false)
 
-ok('{path} 普通对象被拒', api.pathForFile({ path: secret }) === '')
-ok('字符串被拒', api.pathForFile(secret) === '')
+  // ③ 目录（真拖入目录会由宿主给出路径，这里模拟「webUtils 没给路径、只有 path」）
+  const albumDir = path.join(work, 'album')
+  fs.mkdirSync(albumDir)
+  const droppedDir = new File([], 'album')
+  droppedDir.path = albumDir
+  ok('只有 path 的目录被拒', api.pathForFile(droppedDir) === '')
+  ok('该目录没有被登记为可读（2）', guard.assertReadDir(albumDir).ok === false)
 
-// 名字对、大小对、mtime 猜不中
-const fakeMtime = new File(['abcdef'], 'id_rsa', { lastModified: Date.now() })
-fakeMtime.path = secret
-ok('mtime 不符被拒', api.pathForFile(fakeMtime) === '')
+  // ④ 非 File 一律不认
+  ok('{path} 普通对象被拒', api.pathForFile({ path: secret }) === '' && api.pathForFile({ path: victimDir }) === '')
+  ok('字符串 / null / undefined 被拒', api.pathForFile(secret) === '' && api.pathForFile(null) === '' && api.pathForFile() === '')
+  ok('内存里 new 的 File 取不到路径', api.pathForFile(new File(['x'], 'memory.wav')) === '')
+} else {
+  /* ---------------- 3. 没有 webUtils：不退回 file.path ---------------- */
 
-// 名字对、mtime 对、大小不对
-const fakeSize = new File(['abc'], 'id_rsa', { lastModified: secretStat.mtimeMs })
-fakeSize.path = secret
-ok('大小不符被拒', api.pathForFile(fakeSize) === '')
+  const real = path.join(work, 'song.mp3')
+  fs.writeFileSync(real, 'abcdef')
+  const st = fs.statSync(real)
 
-// 大小对、mtime 对、名字不对
-const fakeName = new File(['abcdef'], 'song.mp3', { lastModified: secretStat.mtimeMs })
-fakeName.path = secret
-ok('名字不符被拒', api.pathForFile(fakeName) === '')
+  const withPath = new File(['abcdef'], 'song.mp3', { lastModified: st.mtimeMs })
+  withPath.path = real
+  ok('没有 webUtils 也不认 file.path（元信息一致）', api.pathForFile(withPath) === '')
+  ok('没有 webUtils 时未登记读授权', guard.assertReadFile(real).ok === false)
+  ok('没有 webUtils 时未登记父目录写授权', guard.assertWriteDir(work).ok === false)
+}
 
-ok('伪造路径始终没有被授权', guard.assertReadFile(secret).ok === false)
-ok('伪造路径的父目录没有被授权写入', guard.assertWriteDir(outside).ok === false)
-
-/* ---------------- 3. 目录：名字 + mtime 对得上才放行 ---------------- */
-
-const albumDir = path.join(work, 'album')
-fs.mkdirSync(albumDir)
-const dirStat = fs.statSync(albumDir)
-const droppedDir = new File([], 'album', { lastModified: dirStat.mtimeMs })
-droppedDir.path = albumDir
-ok('真实拖入的目录能授权', api.pathForFile(droppedDir) === albumDir && guard.assertReadDir(albumDir).ok === true)
-
-const fakeDir = new File([], 'album', { lastModified: Date.now() - 7200 * 1000 })
-fakeDir.path = path.join(root, 'nowhere')
-ok('对不上磁盘的目录被拒', api.pathForFile(fakeDir) === '')
+if (!NO_WEBUTILS) {
+  // 反向锁：删掉兼容分支后，没有 webUtils 的宿主也不能把 file.path 放回来
+  const child = spawnSync(process.execPath, [selfPath, '--no-web-utils'], {
+    env: { ...process.env, HOME: root, USERPROFILE: root },
+    encoding: 'utf8'
+  })
+  ok('no-web 子场景通过', child.status === 0, `${child.stdout || ''}${child.stderr || ''}`.trim().slice(0, 500))
+}
 
 fs.rmSync(root, { recursive: true, force: true })
 
-console.log(`\n通过 ${pass} 项`)
+console.log(`\n通过 ${pass} 项${NO_WEBUTILS ? '（no-web 模式）' : ''}`)
 if (fails.length) {
   console.log(`失败 ${fails.length} 项：`)
   for (const f of fails) console.log('  ✗', f)
   process.exit(1)
 }
-console.log('✓ pathForFile 取路径策略符合预期')
+console.log('✓ pathForFile 只认 webUtils.getPathForFile，无 file.path 兜底')

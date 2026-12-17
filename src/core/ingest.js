@@ -48,7 +48,11 @@ export async function addPaths(rawPaths) {
     if (!p) continue
     try {
       if (api.isDir(p)) {
-        if (typeof api.listMedia === 'function') collected.push(...api.listMedia(p, { recursive: true }))
+        // listMedia 是异步的：大目录分批让出事件循环，这里必须等它结束再探测
+        if (typeof api.listMedia === 'function') {
+          const found = await api.listMedia(p, { recursive: true })
+          if (Array.isArray(found)) collected.push(...found)
+        }
       } else {
         collected.push(p)
       }

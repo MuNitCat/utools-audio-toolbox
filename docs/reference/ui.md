@@ -11,7 +11,7 @@
 - 三档 `auto` / `light` / `dark` 在 `store.js` 的 `applyTheme()`：用 `matchMedia` 把 `auto` 解析成 `light`/`dark`，再写到 `<html data-theme>`
 - CSS 只认 `:root` 与 `:root[data-theme='dark']` 两套变量；新颜色一律两块都加，不要写死颜色
 - 监听 `prefers-color-scheme` 变化，但只在 auto 模式下重算
-- ⚠️ **不要用 `light-dark()`**：uTools 渲染进程不支持，变量会变成无效值 → `background` / `border` 整条声明失效，界面直接全透明（线上踩过，见 `doc/2026-11-18-theme-light-dark.md`）
+- ⚠️ **不要用 `light-dark()`**：uTools 渲染进程不支持，变量会变成无效值 → `background` / `border` 整条声明失效，界面直接全透明（线上踩过，见 `..`）
 - 控件表面色用 `--surface`（浅色白、深色比背景亮一档），别用 `--bg`——深色下和面板同色，按钮看不出边界
 
 ## 下拉

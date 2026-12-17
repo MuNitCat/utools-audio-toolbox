@@ -9,6 +9,8 @@
  * - 所有接受路径的方法先过 guard（会话级白名单：只认用户选择 / 拖入 / 文件关联得到的路径）
  * - 宿主 API 一律走 lib/host 的加载期冻结副本：页面改 window.utools.* 伪造不了「用户手势」
  * - 拖入的 File 只认 webUtils.getPathForFile 还原出的路径，页面无法用 {path} 自行扩权
+ * - 「带文件进入」的 payload 可被页面伪造，所以只放行媒体文件、只给读，不放目录也不给写
+ * - 写权限只来自 chooseDir / showOpenDialog 与 getPath 的两个输出位置
  * - run / runCapture 的参数先过 argswhitelist（默认拒绝未登记 flag）
  * - 删除与覆盖只允许「本次会话产出」与插件临时目录
  * - 打开外链只允许 ffmpeg 下载相关站点
@@ -103,76 +105,30 @@ function electronWebUtils() {
 }
 
 /**
- * File 的元信息与磁盘上的文件对不对得上（只在宿主没有 webUtils 时用于兜底）。
- *
- * 页面能 `new File(...)` 造出一个真 File 再往上挂 `path`，所以不能无条件信 `file.path`。
- * 但页面读不到磁盘，凑不出「文件名 + 字节数 + mtime」这一组；真实拖入一定对得上。
- * @param {File} file 拖入对象
- * @param {string} target 候选绝对路径
- * @returns {boolean} 三者一致时为 true
- */
-function fileMatchesDisk(file, target) {
-  try {
-    const st = fs.statSync(target)
-    const name = String(file.name || '').normalize('NFC').toLowerCase()
-    const base = path.basename(target).normalize('NFC').toLowerCase()
-    if (!name || name !== base) return false
-    // lastModified 由宿主从磁盘 mtime 填；给 3s 容差覆盖各文件系统的取整
-    const mtime = Number(file.lastModified)
-    if (Number.isFinite(mtime) && Math.abs(mtime - st.mtimeMs) > 3000) return false
-    if (st.isDirectory()) return true
-    if (!st.isFile()) return false
-    return Number(file.size) === st.size
-  } catch (_) {
-    return false
-  }
-}
-
-/** 兼容分支只提醒一次，避免一次拖 20 个文件刷 20 行日志 */
-let warnedLegacyDrag = false
-
-/**
  * 把渲染层拖入的 File 还原成绝对路径，并登记为已授权。
  *
- * 两条来源：
- * 1. `webUtils.getPathForFile`（Electron ≥ 32，也就是 uTools 8.x）：可信来源，优先用；
- * 2. `file.path`：**只在 webUtils 给不出路径时**兜底——7.x 没有 webUtils；
- *    8.x 上 uTools 也可能把拖入对象重新包装过（它自己的插件商店界面也在读
- *    `dataTransfer.files[n].path`）。这条必须过 `fileMatchesDisk`，
- *    否则页面 `new File + 伪造 path` 就能换到任意文件。
+ * 路径**只有一条来源**：`webUtils.getPathForFile(file)`（Electron ≥ 32，uTools 8.x 具备）。
+ * 它走宿主内部那张「File 实例 ↔ 磁盘路径」映射表，页面伪造不出来。
  *
- * 顺序固定为「先确认是真实 File → 再取路径 → 取到才授权」；取不到路径（内存里 new 出来的
- * File、对不上磁盘、非 Electron 环境）返回空串且不登记任何授权。
+ * `file.path` 一律不看，也不再拿磁盘元信息给它做兜底：页面能 `new File([], 'Documents')`
+ * 造出真 File，再挂任意 `path`、把 `lastModified` 抹成 undefined，任何「名字 / 大小 / mtime」
+ * 式的核对都有被绕过的分支（目录没有 size、`Number(undefined)` 是 NaN），一旦绕过，
+ * `grantPaths` 就把整个目录登记成可读可写 —— 等于白名单交给页面。详见 doc/review-list.md 第 1 条。
+ *
+ * 取不到路径（内存里 new 的 File、宿主没给 webUtils、getPathForFile 抛错）返回空串，
+ * 并且**不登记任何授权**。宁可拖入失效，也不让页面自己指定路径。
  * @param {File} file 拖入的文件对象
  * @returns {string} 绝对路径；取不到时空字符串
  */
 function pathForFile(file) {
   if (!isRealFile(file)) return ''
   const webUtils = electronWebUtils()
+  if (!webUtils) return ''
   let p = ''
-  if (webUtils) {
-    try {
-      p = webUtils.getPathForFile(file) || ''
-    } catch (_) {
-      p = ''
-    }
-  }
-  if (!p) {
-    // 走不到 webUtils 的情况：7.x 根本没这个能力，8.x 上宿主也可能重包装过 File。
-    // 此时 file.path 是唯一线索，但它同时是页面能写的属性 —— 必须与磁盘对得上才认。
-    let legacy = ''
-    try {
-      if (typeof file.path === 'string') legacy = file.path
-    } catch (_) {
-      legacy = ''
-    }
-    if (legacy && fileMatchesDisk(file, legacy)) {
-      p = legacy
-      if (!warnedLegacyDrag) {
-        warnedLegacyDrag = true
-        console.warn('[utools-audio-toolbox] webUtils 未给出路径，拖入退回 File.path（已校验磁盘元信息）')
-      }
-    }
+  try {
+    p = webUtils.getPathForFile(file) || ''
+  } catch (_) {
+    p = ''
   }
   if (typeof p !== 'string' || !p) return ''
   guard.grantPaths([p])
@@ -258,20 +214,27 @@ async function pickFfmpeg() {
 }
 
 /**
- * 宿主「带文件进入」payload 里的这条路径值不值得授权。
+ * 宿主「带文件进入」payload 里的这条路径值不值得登记为**只读**。
  *
  * 这条链路没法证明调用者就是宿主：uTools 把派发器挂在页面同样摸得到的
  * `utools.__event__` 上，页面脚本伪造一次 enter 事件就能喂进任意 `{path}`。
- * 既然证明不了来源，就把它能换到的权限压到插件真正需要的范围：
- * 存在的目录，或扩展名属于 `MEDIA_EXT_SET` 的真实文件。其余一律丢弃。
+ * 既然证明不了来源，就把它能换到的权限压到「插件打开媒体文件所需的最小集合」：
+ *
+ * 1. 必须是**真实文件**（目录、设备、管道一律拒绝——目录进白名单就能被 `listMedia` 递归枚举）；
+ * 2. 扩展名必须属于 `MEDIA_EXT_SET`，也就是 plugin.json 的 `cmds[type=files].extensions`：
+ *    这份数据来自 shared/exts.json，构建脚本逐条比对两边，所以它就是「插件声明过的类型」；
+ * 3. 按 `realpath` 判，且真实目标自身也必须是媒体扩展名——挡住 `song.mp3 -> ~/.ssh/id_rsa`。
+ *
+ * 只决定「能不能读」；写权限不从这里出（见 handlePluginEnter）。
  * @param {string} target 绝对路径
- * @returns {boolean} 可以登记进白名单时为 true
+ * @returns {boolean} 可以登记为只读时返回 true
  */
 function isEnterGrantable(target) {
+  if (!MEDIA_EXT_SET.has(fileExtOf(target))) return false
   try {
-    const st = fs.statSync(target)
-    if (st.isDirectory()) return true
-    return st.isFile() && MEDIA_EXT_SET.has(fileExtOf(target))
+    const real = fs.realpathSync.native(target)
+    if (!fs.statSync(real).isFile()) return false
+    return MEDIA_EXT_SET.has(fileExtOf(real))
   } catch (_) {
     return false
   }
@@ -282,12 +245,12 @@ function isEnterGrantable(target) {
  * 只认 files / over（文件关联、拖到主输入框），文本类 payload 一律忽略——
  * 否则「输入框里的文本恰好是个路径」也会被当成授权依据。
  * @param {object} action 宿主传给 onPluginEnter 的 action
- * @returns {string[]} 绝对路径列表
+ * @returns {string[]} 绝对路径列表（全部是媒体文件，且只用于读）
  */
 function enterPathsOf(action) {
   if (!action || (action.type !== 'files' && action.type !== 'over')) return []
   const raw = Array.isArray(action.payload) ? action.payload : [action.payload]
-  // 一次进入最多认这么多条：下面每条都要 statSync + realpath，页面伪造超长数组会卡住界面
+  // 一次进入最多认这么多条：下面每条都要 realpath + statSync，页面伪造超长数组会卡住界面
   const out = []
   for (const item of raw.slice(0, MAX_ENTER_ITEMS)) {
     const path = item && typeof item.path === 'string' ? item.path : ''
@@ -321,7 +284,7 @@ function deliverEnter(list) {
 }
 
 /**
- * 宿主「进入插件」回调：登记白名单 + 转发给页面。
+ * 宿主「进入插件」回调：登记**只读**白名单 + 转发给页面。
  *
  * 为什么整个插件只有这里注册 onPluginEnter：宿主实现是
  * `onPluginEnter: (e) => { window.utools.__event__.onPluginEnter = e }`——**单槽赋值**，
@@ -330,8 +293,11 @@ function deliverEnter(list) {
  * 所以由 preload 独占监听并转发，页面只能用 onEnterFiles 订阅，不要自己再调宿主接口。
  *
  * **信任边界**：同一个单槽实现意味着 `window.utools.__event__` 对页面可见，页面脚本
- * 能自己调一次派发器伪造「带文件进入」。插件侧无法证明调用者身份，只能把这条链路
- * 能换到的权限压到 `isEnterGrantable`（存在的目录 / 媒体扩展名的真实文件）。
+ * 能自己调一次派发器伪造「带文件进入」。插件侧无法证明调用者身份，所以这里给两重限制：
+ * - 内容上只收 `isEnterGrantable` 放行的媒体文件（拒绝目录、拒绝非声明扩展名、拒绝符号链接绕过）；
+ * - 权限上只 `{ write: false }` —— 进入事件只换来「这些文件能读」，
+ *   **不**顺带放开它们的父目录。输出目录一律只由 chooseDir / showOpenDialog 授权，
+ *   所以伪造事件最多让页面多读几个媒体文件，拿不到任何写权限，也枚举不了目录。
  * 真要根治得宿主提供不可从页面访问的派发通道。
  * @param {object} action 宿主事件
  * @returns {void}
@@ -339,7 +305,7 @@ function deliverEnter(list) {
 function handlePluginEnter(action) {
   const list = enterPathsOf(action)
   if (!list.length) return
-  guard.grantPaths(list)
+  guard.grantPaths(list, { write: false })
   if (typeof enterListener === 'function') deliverEnter(list)
   else pendingEnter = list
 }
@@ -674,9 +640,10 @@ window.audioServices = {
 
   // 白名单：**不提供任何「写白名单」的接口**。授权只发生在 preload 内部的用户手势里
   // （pathForFile / chooseFiles / chooseDir / getPath / 宿主 payload），页面无权发放通行证。
+  // 其中宿主 payload 只给读（`{ write: false }`），写权限只来自选择框与 getPath。
   // checkDir 只读校验，用来在 MCP 里提前拒绝未授权的输出目录。
   checkDir: (dir) => guard.assertWriteDir(dir),
-  /** 订阅「带文件进入插件」（文件关联 / 拖到主输入框），路径已由 preload 授权 */
+  /** 订阅「带文件进入插件」（文件关联 / 拖到主输入框），路径已由 preload 授权（只读） */
   onEnterFiles,
 
   // 配置
@@ -724,21 +691,28 @@ window.audioServices = {
  * 「被拖入文件的父目录」——页面只要让用户拖过一次某目录里的文件，就能把它写成
  * 永久的 outputDir，下个会话启动即获得写权限，等于零手势扩权。
  * 空串表示「清掉自定义目录」，放行。
+ * 被丢弃的字段名记在返回值的 `rejected` 上（不入库），界面据此提示重新选择，
+ * 而不是只拿到合并后的配置、看不出这次写入被丢掉。
  * @param {object} patch 配置增量
- * @returns {object} 更新后的完整配置
+ * @returns {object} 更新后的完整配置；有字段被丢弃时附带 `rejected: string[]`
  */
 function setConfigGuarded(patch) {
   const incoming = { ...(patch || {}) }
+  const rejected = []
   if (incoming.outputDir !== undefined) {
     const dir = String(incoming.outputDir || '')
     const picked = Boolean(dir) && pickedOutputDirs.has(path.resolve(dir))
     const same = dir === (getConfig().outputDir || '')
-    if (!picked && !same) {
+    // 空串是「清掉自定义目录」：不构成扩权，必须放行。非空且既不是这次选的、也不是已存值，才丢掉。
+    if (dir && !picked && !same) {
       console.warn('[utools-audio-toolbox] setConfigGuarded 丢弃未经选择框确认的 outputDir：', dir)
+      rejected.push('outputDir')
       delete incoming.outputDir
     }
   }
-  return setConfig(incoming)
+  const saved = setConfig(incoming)
+  if (!rejected.length) return saved
+  return { ...saved, rejected }
 }
 
 // 启动时授权「输出默认位置」：临时目录 + 下载/桌面 + 配置里的自定义输出目录。

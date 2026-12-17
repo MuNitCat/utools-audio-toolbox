@@ -1,6 +1,6 @@
 # AGENTS.md
 
-给在本仓库工作的 AI Agent / 人类协作者。**动手前先扫一遍第 3 节的硬约束**——每条都对应一个已经踩过的真实故障；来龙去脉在 `doc/reference/` 里。
+给在本仓库工作的 AI Agent / 人类协作者。**动手前先扫一遍第 3 节的硬约束**——每条都对应一个已经踩过的真实故障；来龙去脉在 `docs` 里。
 
 uTools 自身的 API、`plugin.json` 字段、preload 运行环境与插件机制，一律查第 6 节的内置官方技能，不要凭记忆或本机环境推断。
 
@@ -29,42 +29,42 @@ features.js（意图 → op）→ args.js（唯一参数生成处）→ queue.js
 
 拖入文件后的元信息读取是另一条支路：`probeMany` → `runPool` → `probe.js`，与执行队列无关，不要合并。
 
-详见 [doc/reference/architecture.md](doc/reference/architecture.md)。
+详见 [doc/reference/architecture.md](docs/reference/architecture.md)。
 
 ## 3. 硬约束速查
 
 | # | 约束 | 详见 |
 |---|---|---|
-| 1 | 产物里不要带 ffmpeg / ffprobe | [testing](doc/reference/testing.md) |
-| 2 | 禁止 `aresample=...:resampler=soxr` | [ffmpeg](doc/reference/ffmpeg.md) |
-| 3 | FLAC 合并一律重编码 | [ffmpeg](doc/reference/ffmpeg.md) |
-| 4 | loudnorm 第二遍必须显式 `-ar 48000` | [ffmpeg](doc/reference/ffmpeg.md) |
-| 5 | 没有 ffprobe：只能解析 `ffmpeg -i` 的 stderr | [ffmpeg](doc/reference/ffmpeg.md) |
-| 6 | 工具名单一来源（`tool-names` + `TOOL_DEFS`） | [features](doc/reference/features.md) |
-| 7 | `registerTool` 必须在模块加载时执行 | [features](doc/reference/features.md) |
-| 8 | preload 不暴露 `fs` / `path` / `child_process` | [security](doc/reference/security.md) |
-| 9 | 默认永不覆盖原文件 | [ffmpeg](doc/reference/ffmpeg.md) |
-| 10 | 未指定输出目录时落到源文件同级 | [ffmpeg](doc/reference/ffmpeg.md) |
-| 11 | 不要注册 `onPluginOut` 去 kill ffmpeg | [architecture](doc/reference/architecture.md) |
-| 12 | 队列并行 1–4、默认 2，不要放宽 | [features](doc/reference/features.md) |
-| 13 | ffmpeg 选择要同时读「偏好」和「探测」 | [features](doc/reference/features.md) |
-| 14 | 两条后端（系统 / 宿主）行为必须一致 | [architecture](doc/reference/architecture.md) |
-| 15 | `args.js` 每个构造器必须以 output 结尾 | [ffmpeg](doc/reference/ffmpeg.md) |
-| 16 | 封面与视频画面共用 Video 流（`attached_pic`） | [ffmpeg](doc/reference/ffmpeg.md) |
-| 17 | 新增桥接接口一律过 `guard.assert*` | [security](doc/reference/security.md) |
-| 18 | 新增 ffmpeg flag 必须登记白名单 | [security](doc/reference/security.md) |
-| 19 | 删除 / 覆盖只认本次产出 | [security](doc/reference/security.md) |
-| 20 | 绝对路径与用户输入不进同步库 | [config](doc/reference/config-and-storage.md) |
-| 21 | 输出命名规则只在 `src/core/paths.js` | [ffmpeg](doc/reference/ffmpeg.md) |
-| 21b | 扩展名数据只有 `shared/exts.json` 一份 | [ffmpeg](doc/reference/ffmpeg.md) |
-| 22 | 页面不得拥有「写白名单」的接口 | [security](doc/reference/security.md) |
-| 23 | 宿主 `onPluginEnter` 只能 preload 注册 | [security](doc/reference/security.md) |
-| 24 | 配置只能走键表（`SYNC_SCHEMA` / `LOCAL_SCHEMA`） | [config](doc/reference/config-and-storage.md) |
-| 25 | 探测缓存只加速「同路径同 mtime/size」 | [config](doc/reference/config-and-storage.md) |
-| 26 | 批量 probe 必须走 `runPool`，`onOne` 每人恰好一次 | [architecture](doc/reference/architecture.md) |
-| 27 | 写授权不等于可读（`grantWriteDir` / `assertReadDir`） | [security](doc/reference/security.md) |
-| 28 | 本机配置版本（`LOCAL_VERSION`）与迁移边界 | [config](doc/reference/config-and-storage.md) |
-| 29 | 宿主 API 只走 `lib/host` 的加载期冻结副本，不现读 `window.utools` | [security](doc/reference/security.md) |
+| 1 | 产物里不要带 ffmpeg / ffprobe | [testing](docs/reference/testing.md) |
+| 2 | 禁止 `aresample=...:resampler=soxr` | [ffmpeg](docs/reference/ffmpeg.md) |
+| 3 | FLAC 合并一律重编码 | [ffmpeg](docs/reference/ffmpeg.md) |
+| 4 | loudnorm 第二遍必须显式 `-ar 48000` | [ffmpeg](docs/reference/ffmpeg.md) |
+| 5 | 没有 ffprobe：只能解析 `ffmpeg -i` 的 stderr | [ffmpeg](docs/reference/ffmpeg.md) |
+| 6 | 工具名单一来源（`tool-names` + `TOOL_DEFS`） | [features](docs/reference/features.md) |
+| 7 | `registerTool` 必须在模块加载时执行 | [features](docs/reference/features.md) |
+| 8 | preload 不暴露 `fs` / `path` / `child_process` | [security](docs/reference/security.md) |
+| 9 | 默认永不覆盖原文件 | [ffmpeg](docs/reference/ffmpeg.md) |
+| 10 | 未指定输出目录时落到源文件同级 | [ffmpeg](docs/reference/ffmpeg.md) |
+| 11 | 不要注册 `onPluginOut` 去 kill ffmpeg | [architecture](docs/reference/architecture.md) |
+| 12 | 队列并行 1–4、默认 2，不要放宽 | [features](docs/reference/features.md) |
+| 13 | ffmpeg 选择要同时读「偏好」和「探测」 | [features](docs/reference/features.md) |
+| 14 | 两条后端（系统 / 宿主）行为必须一致 | [architecture](docs/reference/architecture.md) |
+| 15 | `args.js` 每个构造器必须以 output 结尾 | [ffmpeg](docs/reference/ffmpeg.md) |
+| 16 | 封面与视频画面共用 Video 流（`attached_pic`） | [ffmpeg](docs/reference/ffmpeg.md) |
+| 17 | 新增桥接接口一律过 `guard.assert*` | [security](docs/reference/security.md) |
+| 18 | 新增 ffmpeg flag 必须登记白名单 | [security](docs/reference/security.md) |
+| 19 | 删除 / 覆盖只认本次产出 | [security](docs/reference/security.md) |
+| 20 | 绝对路径与用户输入不进同步库 | [config](docs/reference/config-and-storage.md) |
+| 21 | 输出命名规则只在 `src/core/paths.js` | [ffmpeg](docs/reference/ffmpeg.md) |
+| 21b | 扩展名数据只有 `shared/exts.json` 一份 | [ffmpeg](docs/reference/ffmpeg.md) |
+| 22 | 页面不得拥有「写白名单」的接口 | [security](docs/reference/security.md) |
+| 23 | 宿主 `onPluginEnter` 只能 preload 注册 | [security](docs/reference/security.md) |
+| 24 | 配置只能走键表（`SYNC_SCHEMA` / `LOCAL_SCHEMA`） | [config](docs/reference/config-and-storage.md) |
+| 25 | 探测缓存只加速「同路径同 mtime/size」 | [config](docs/reference/config-and-storage.md) |
+| 26 | 批量 probe 必须走 `runPool`，`onOne` 每人恰好一次 | [architecture](docs/reference/architecture.md) |
+| 27 | 写授权不等于可读（`grantWriteDir` / `assertReadDir`） | [security](docs/reference/security.md) |
+| 28 | 本机配置版本（`LOCAL_VERSION`）与迁移边界 | [config](docs/reference/config-and-storage.md) |
+| 29 | 宿主 API 只走 `lib/host` 的加载期冻结副本，不现读 `window.utools` | [security](docs/reference/security.md) |
 
 ## 4. 不要做
 
@@ -79,15 +79,15 @@ features.js（意图 → op）→ args.js（唯一参数生成处）→ queue.js
 
 | 文档 | 内容 |
 |---|---|
-| [architecture](doc/reference/architecture.md) | 数据流、模块职责、两条后端、生命周期 |
-| [security](doc/reference/security.md) | 授权模型、guard API、参数白名单、审核红线 |
-| [config-and-storage](doc/reference/config-and-storage.md) | 配置键表、同步/本机边界、迁移、探测缓存 |
-| [features](doc/reference/features.md) | 加功能 / 加 MCP 工具、字段、并发布局 |
-| [ui](doc/reference/ui.md) | 三栏骨架、主题、Select、层级、调试坑 |
-| [ffmpeg](doc/reference/ffmpeg.md) | 宿主能力、不可逆参数、已知坑、命名规则 |
-| [testing](doc/reference/testing.md) | 构建断言、check 脚本、验证阶梯 |
-| [style](doc/reference/style.md) | 依赖、分层、注释与 JSDoc |
-| [doc/README](doc/README.md) | 修复日志索引（改样式/主题前先翻） |
+| [architecture](docs/reference/architecture.md) | 数据流、模块职责、两条后端、生命周期 |
+| [security](docs/reference/security.md) | 授权模型、guard API、参数白名单、审核红线 |
+| [config-and-storage](docs/reference/config-and-storage.md) | 配置键表、同步/本机边界、迁移、探测缓存 |
+| [features](docs/reference/features.md) | 加功能 / 加 MCP 工具、字段、并发布局 |
+| [ui](docs/reference/ui.md) | 三栏骨架、主题、Select、层级、调试坑 |
+| [ffmpeg](docs/reference/ffmpeg.md) | 宿主能力、不可逆参数、已知坑、命名规则 |
+| [testing](docs/reference/testing.md) | 构建断言、check 脚本、验证阶梯 |
+| [style](docs/reference/style.md) | 依赖、分层、注释与 JSDoc |
+| [doc/README](docs/README.md) | 修复日志索引（改样式/主题前先翻） |
 
 ## 6. 内置 uTools 官方技能（`.agents/skills/`）
 
@@ -110,6 +110,6 @@ features.js（意图 → op）→ args.js（唯一参数生成处）→ queue.js
 - 仅做增量开发：保持现有技术栈、目录与代码风格，不为单个功能迁移技术栈或扩成脚手架重建（与 §4 一致）。
 - 自检按 `SKILL.md` 第 6 步执行，「构建通过」不等于「插件跑通」；没在 uTools 里实际运行过就不要写成已验证。
 - 技能目录名必须与 `SKILL.md` 的 `name` 一致，改名会导致加载失效。
-- `references/` 里 ffmpeg 侧「只有 `ffmpeg`、没有 `ffprobe`」的结论与 §3 第 5 条一致；但本项目侧的不可逆参数、命名规则仍以 `doc/reference/ffmpeg.md` 为准。
+- `references/` 里 ffmpeg 侧「只有 `ffmpeg`、没有 `ffprobe`」的结论与 §3 第 5 条一致；但本项目侧的不可逆参数、命名规则仍以 `docs` 为准。
 
 **冲突时的优先级**：§3 硬约束 > `references/` 文档 > `SKILL.md` 通用规范 > 临时想法。硬约束是本项目踩过的真实故障，与技能通用建议冲突（例如并行度、覆盖策略）一律按硬约束。

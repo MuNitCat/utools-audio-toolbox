@@ -10,11 +10,11 @@
 
 | 来源 | 触发方式 | 授权范围 |
 |---|---|---|
-| `pathForFile(file)` | 拖入 / `<input type=file>` | 该文件可读 + 其父目录可写（「输出到源文件同级」的依据）；**只认真实 `File`**，路径优先从 `webUtils.getPathForFile` 取（详见 1b） |
+| `pathForFile(file)` | 拖入 / `<input type=file>` | 该文件可读 + 其父目录可写（「输出到源文件同级」的依据）；**只认真实 `File`**，路径**只能**来自 `webUtils.getPathForFile`（详见 1b） |
 | `chooseFiles()` | 系统文件选择框 | 同上，逐个文件 |
 | `chooseDir()` | 选输出目录 | 目录**只写** |
 | `getPath('desktop' \| 'downloads')` | 页面调用（仅这两个名字） | 目录**只写** |
-| 宿主 `onPluginEnter` 的 files/over payload | 文件关联、拖到主输入框 | 同 `pathForFile` |
+| 宿主 `onPluginEnter` 的 files/over payload | 文件关联、拖到主输入框 | **只读**，且只认 plugin.json 声明过的媒体文件；不给目录、不给父目录写（详见 1c） |
 
 `getPath` 只接受 `desktop` / `downloads`；`home`、`documents`、`userData`、`appData`、`exe` 等名字一律返回空字符串，**不返回路径也不授权**。
 
@@ -30,22 +30,29 @@ preload 与页面共享同一个 window，`window.utools.showOpenDialog` 页面�
 
 代价与约定：**测试要模拟用户手势，必须先装 `global.window` 再 require preload 模块**，加载之后再改 `window.utools` 不会生效（`probe.test.mjs` 的注释里写了这条）。
 
-### 宿主版本决定拖入路径怎么取
+### 拖入路径只有一条通道：`webUtils.getPathForFile`
 
-`webUtils.getPathForFile` 是 **Electron ≥ 32** 才有的能力。两条通道，按宿主能力切换：
+`webUtils.getPathForFile(file)`（Electron ≥ 32，uTools 8.x 具备）走宿主内部那张「File 实例 ↔ 磁盘路径」映射表，页面伪造不出来。流程固定为：
 
-| 宿主 | 取路径 | 校验 |
-| --- | --- | --- |
-| uTools 8.x（Electron 34） | 优先 `webUtils.getPathForFile(file)` | 先过 `isRealFile`，取到才授权 |
-| 取不到时（7.x 无此能力；8.x 宿主重包装过 File） | `file.path` | 必须先过 `fileMatchesDisk`：文件名 + 字节数 + mtime（±3s）与磁盘一致 |
+1. `isRealFile(file)`（`instanceof File`，跨 realm 退回 `[object File]` 标记）；
+2. `webUtils.getPathForFile(file)`；
+3. 取到路径才 `grantPaths`，否则返回空串**且不登记任何授权**。
 
-`webUtils` **给不出路径才**退回 `file.path`，不是「有 webUtils 就不用管」——uTools 8.0.2 自己的插件商店界面仍在读 `dataTransfer.files[n].path`，说明拖入对象可能被宿主重包装过（Electron 32+ 已删原生 `File.path`）。只看 webUtils 会让这种宿主上的拖入全部失效。
+`file.path` **一律不看**，也不再拿磁盘元信息（名字 / size / mtime）给它兜底。历史上那套兜底被审核打回两次，原因是它必然有可绕过的分支：
 
-为什么 7.x 不能只用 `webUtils`：**它不存在**，写了等于拖入功能全挂（实测 uTools 7.8.0 / Electron 22.3.27，`Electron Framework` 里 `getPathForFile` 符号数为 0；uTools 自己的插件商店界面也是读 `dataTransfer.files[n].path`）。
+```js
+// 旧实现的绕过（doc/review-list.md 第 1 条）
+const f = new File([], 'Documents')          // 是真 File
+f.path = '/Users/xxx/Documents'              // 页面挂上的目录
+Object.defineProperty(f, 'lastModified', { value: undefined })
+// → Number(undefined) 是 NaN，mtime 校验整段跳过；
+// → 目录分支不比对 size，只比 basename 就 return true；
+// → grantPaths 把整个目录登记成可读 + 可写。
+```
 
-为什么 7.x 也不能无条件信 `file.path`：页面可以 `new File([...], 'x')` 造一个真 File 再挂 `path`。`fileMatchesDisk` 要求名字、字节数、mtime 三项同时对上——页面读不到磁盘，凑不出这组（mtime 猜不中）。有 `webUtils` 时**绝不**看 `file.path`，否则等于把口子开回来。回归防线：`path-for-file.test.mjs`。
+代价与约定：宿主若没有 `webUtils`（uTools 7.x / Electron 22），拖入直接失效（返回空串）。**这是有意接受的代价**——宁可让拖入不可用，也不让页面自己指定路径。回归防线：`scripts/check/path-for-file.test.mjs`（含 `--no-web-utils` 子场景，锁住「没有 webUtils 也不退回 `file.path`」）。
 
-## 1c. 「带文件进入」payload 的信任边界（未根治）
+## 1c. 「带文件进入」payload 的信任边界（未根治，但已降权到只读）
 
 uTools 把 `onPluginEnter` 实现成单槽赋值：`utools.onPluginEnter(cb)` 会写进
 `window.utools.__event__.onPluginEnter`。这个对象**页面脚本同样拿得到**（开发期在 DevTools 里
@@ -53,12 +60,21 @@ uTools 把 `onPluginEnter` 实现成单槽赋值：`utools.onPluginEnter(cb)` �
 所以页面可以自己调一次派发器，伪造「用户带着文件进入插件」：
 
 ```js
-window.utools.__event__.onPluginEnter({ type: 'files', payload: [{ path: '/任意文件' }] })
+window.utools.__event__.onPluginEnter({ type: 'files', payload: [{ path: '/Users/xxx' }] })
 ```
 
 插件侧**无法证明调用者是宿主**（payload 的每个字段都能伪造，注册权已经用冻结副本保住，但派发器是宿主的），
-只能降权：`isEnterGrantable()` 只放行「真实存在的目录」与「扩展名在 `shared/exts.json` 里的真实文件」，
-其余路径丢弃并打日志。这样伪造事件最多换到「媒体文件可读 + 其父目录可写」，换不到任意文件。
+所以这条链路只保留「打开媒体文件」所需的最小权限，两重限制缺一不可：
+
+| 限制 | 实现 | 挡住的攻击 |
+|---|---|---|
+| 只认媒体文件 | `isEnterGrantable()`：`fileExtOf` 在 `MEDIA_EXT_SET` 内 + `realpath` 后 `statSync().isFile()` + 真实目标自身也是媒体扩展名 | 目录（可 `listMedia` 递归枚举整个树）、`.txt` / `.command`、`song.mp3 -> ~/.ssh/id_rsa` 这类符号链接改名 |
+| 只给读 | `guard.grantPaths(list, { write: false })` | 伪造事件换到父目录写权限 → 页面可在任意目录落文件 |
+
+`MEDIA_EXT_SET` 的数据就是 `shared/exts.json`，而 `scripts/build-plugin.mjs` 逐条比对
+`plugin.json` 的 `cmds[type=files].extensions` 与它，所以「`MEDIA_EXT_SET` 内」等价于「plugin.json 声明范围内」。
+
+**输出目录只由 `chooseDir` / `showOpenDialog` 授权**：进入事件不再给父目录写权限，所以「文件关联进来 + 输出位置＝与源文件同目录」这条默认组合拿不到写权限，用户需要先在设置里选一次输出目录（或改用下载 / 桌面）。这是审核要求换来的行为变化，不要为了「顺手」把写权限加回来。
 
 要根治只能靠宿主：派发通道不出现在页面可访问的对象上。已记录为宿主侧问题。
 
@@ -74,6 +90,7 @@ produced    // 本次会话的产出
 | API | 语义 |
 |---|---|
 | `grantPaths(paths)` | 文件：`readFiles` + 父目录 `writeDirs`；目录：`readDirs` + `writeDirs` |
+| `grantPaths(paths, {write:false})` | 只读版：文件只进 `readFiles`、目录只进 `readDirs`，**不**碰 `writeDirs`。「带文件进入」用它 |
 | `grantDir(dir)` | 读 + 写。**只给用户手势选中的目录** |
 | `grantWriteDir(dir)` | 只写。输出位置一律用它 |
 | `noteProduced(file)` | 登记本次产出（必须在执行**前**调用，失败/取消时半成品才删得掉） |
@@ -131,5 +148,5 @@ produced    // 本次会话的产出
 历史被拒的三类问题（都已有回归断言）：
 
 1. `getPath` 扩权到家目录 / 文档 / 图片 → 现在只允许 desktop、downloads，且只写
-2. `setConfig({outputDir})` 给下个会话发写通行证 → `setConfigGuarded` 只放行**本次选择框挑过**的目录（`pickedOutputDirs`）或与已存值一致；不要用 `assertWriteDir` 当判据，它连「被拖入文件的父目录」都认
+2. `setConfig({outputDir})` 给下个会话发写通行证 → `setConfigGuarded` 只放行**本次选择框挑过**的目录（`pickedOutputDirs`）或与已存值一致；不要用 `assertWriteDir` 当判据，它连「被拖入文件的父目录」都认。被丢掉的字段记在返回值的 `rejected`（不入库），界面要提示重新选择，不要只看合并后的配置
 3. 任意文本写临时目录 + concat 列表未校验 → 改为 `makeConcatList(paths)`，列表条目逐条 `assertReadFile`

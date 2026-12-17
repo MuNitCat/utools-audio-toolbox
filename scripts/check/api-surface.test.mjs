@@ -164,10 +164,39 @@ const desk = api.getPath('desktop')
 ok('getPath("desktop") 返回路径', desk === deskDir, String(desk))
 ok('桌面被登记为可写目录', api.checkDir(desk).ok === true, JSON.stringify(api.checkDir(desk)))
 fs.writeFileSync(path.join(desk, 'leak.wav'), 'x')
-const deskList = api.listMedia(desk, { recursive: true })
+const deskPending = api.listMedia(desk, { recursive: true })
+ok('listMedia 是异步的', deskPending && typeof deskPending.then === 'function')
+const deskList = await deskPending
 ok('桌面不可被枚举', Array.isArray(deskList) && deskList.length === 0, JSON.stringify(deskList))
 ok('桌面里的文件不可被 probe', (await probeCode(path.join(desk, 'leak.wav'))) === 'EREAD_DENIED', await probeCode(path.join(desk, 'leak.wav')))
 ok('未列入白名单的名字仍返回空串', api.getPath('home') === '' && api.getPath('documents') === '')
+
+/* ---------- 1b2. listMedia：异步、限制递归深度 ---------- */
+// 选择框返回一个目录时 grantPaths 会把它登记为可读，用来测列举本身。
+const tree = path.join(root, 'tree')
+const treeShallow = path.join(tree, 'a', 'near.wav')
+const treeDeep = path.join(tree, 'a', 'b', 'c', 'd', 'deep.wav')
+fs.mkdirSync(path.dirname(treeShallow), { recursive: true })
+fs.mkdirSync(path.dirname(treeDeep), { recursive: true })
+fs.writeFileSync(treeShallow, 'x')
+fs.writeFileSync(treeDeep, 'x')
+nextOpenResult = () => [tree]
+const pickedTree = api.chooseFiles()
+nextOpenResult = () => []
+ok('目录经选择框成为可读', pickedTree.length === 1 && guard.assertReadDir(tree).ok === true)
+
+const shallowOnly = await api.listMedia(tree, { recursive: true, maxDepth: 1 })
+const shallowReal = fs.realpathSync(treeShallow)
+const deepReal = fs.realpathSync(treeDeep)
+ok(
+  '深度 1 只看到第一层子目录里的文件',
+  shallowOnly.includes(shallowReal) && !shallowOnly.includes(deepReal),
+  JSON.stringify(shallowOnly)
+)
+const treeAll = await api.listMedia(tree, { recursive: true })
+ok('默认深度能看到更深的文件', treeAll.includes(shallowReal) && treeAll.includes(deepReal), JSON.stringify(treeAll))
+const capped = await api.listMedia(tree, { recursive: true, maxDepth: 100 })
+ok('超过上限的深度被夹住后仍能看到深处文件', capped.includes(deepReal))
 
 /* ---------- 1c. pathForFile 只认真实 File：`{path}` 对象不能当授权依据 ---------- */
 // 审核意见：旧实现只要 `typeof file.path === 'string'` 就 grantPaths，
@@ -199,17 +228,10 @@ if (typeof File === 'function') {
   // 内存里 new 出来的 File 没有磁盘路径：返回空串，且不登记任何授权
   ok('取不到路径返回空串', api.pathForFile(new File(['x'], 'memory.wav')) === '')
 
-  // webUtils 给不出路径时（8.x 上宿主可能重包装过 File）才退回 file.path，且必须与磁盘一致
-  const wrappedFile = path.join(root, 'wrapped.wav')
-  fs.writeFileSync(wrappedFile, 'x')
-  const wrappedStat = fs.statSync(wrappedFile)
-  const wrapped = new File(['x'], 'wrapped.wav', { lastModified: wrappedStat.mtimeMs })
-  wrapped.path = wrappedFile
-  ok('webUtils 空 + 元信息一致 → 接受', api.pathForFile(wrapped) === wrappedFile, String(api.pathForFile(wrapped)))
-
-  const forgedWrapped = new File(['x'], 'wrapped.wav', { lastModified: Date.now() - 3600 * 1000 })
-  forgedWrapped.path = spoofFile
-  ok('webUtils 空 + 元信息不符 → 拒绝', api.pathForFile(forgedWrapped) === '')
+  // 页面给 File 挂 `path` 不算路径来源（审核报告第 1 条的原型：真 File + 任意 path）
+  const pathed = new File(['x'], 'drag.wav', { lastModified: Date.now() })
+  pathed.path = dragFile
+  ok('webUtils 给不出路径时不看 file.path', api.pathForFile(pathed) === '', String(api.pathForFile(pathed)))
 } else {
   console.log('跳过：本机 Node 没有 File 全局')
 }
@@ -292,18 +314,45 @@ off()
 if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'files', payload: [{ path: path.join(work, 'third.wav') }] })
 ok('退订后不再回调', got.length === 2, String(got.length))
 
-/* ---------- 2b2. enter payload 只能换到「媒体文件 / 目录」 ---------- */
+/* ---------- 2b2. enter payload 只换到「媒体文件可读」，目录与写权限都不给 ---------- */
 // 宿主把派发器挂在页面也摸得到的 utools.__event__ 上，页面能伪造「带文件进入」。
-// 插件侧证明不了来源，所以把这条链路的授权范围压到插件声明过的类型。
+// 插件侧证明不了来源，所以这条链路只放行 plugin.json 声明过的真实媒体文件，且只给读。
 const secretTxt = path.join(work, 'secret.txt')
 fs.writeFileSync(secretTxt, 'x')
 if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'files', payload: [{ isFile: true, path: secretTxt }] })
 ok('伪造 enter 也拿不到非媒体文件', guard.assertReadFile(secretTxt).ok === false)
 
+// 审核报告第 2 条原型：payload 里塞一个已存在的目录，旧实现给「可读 + 可写」
 const enterDir = path.join(root, 'enter-dir')
 fs.mkdirSync(enterDir, { recursive: true })
 if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'over', payload: [{ isFile: false, path: enterDir }] })
-ok('目录仍然可以经 enter 授权', guard.assertReadDir(enterDir).ok === true)
+ok('enter 不再授权目录（不可枚举）', guard.assertReadDir(enterDir).ok === false)
+ok('enter 不再授权目录（不可写）', guard.assertWriteDir(enterDir).ok === false)
+
+// 媒体文件可以进读白名单，但**不**顺带放开父目录：输出目录只由 chooseDir / showOpenDialog 授权
+const enterSrcDir = path.join(root, 'enter-src')
+fs.mkdirSync(enterSrcDir, { recursive: true })
+const enterSrc = path.join(enterSrcDir, 'clip.mp4')
+fs.writeFileSync(enterSrc, 'x')
+if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'files', payload: [{ isFile: true, path: enterSrc }] })
+ok('媒体文件经 enter 可读', guard.assertReadFile(enterSrc).ok === true)
+ok('媒体文件的父目录没有获得写授权', guard.assertWriteDir(enterSrcDir).ok === false)
+
+// 符号链接绕过：名字是 .mp3，真实目标是私有文件 → 拒绝（扩展名要按 realpath 判）
+const linkDir = path.join(root, 'enter-link')
+fs.mkdirSync(linkDir, { recursive: true })
+const linkTarget = path.join(linkDir, 'no-ext-secret')
+fs.writeFileSync(linkTarget, 'x')
+const linkPath = path.join(linkDir, 'cover.mp3')
+let linkMade = false
+try {
+  fs.symlinkSync(linkTarget, linkPath)
+  linkMade = true
+} catch (_) {}
+if (linkMade && typeof hostEnterCb === 'function') {
+  hostEnterCb({ code: 'utools-audio-toolbox', type: 'files', payload: [{ path: linkPath }] })
+  ok('符号链接改名绕不过扩展名校验', guard.assertReadFile(linkTarget).ok === false && guard.assertReadFile(linkPath).ok === false)
+}
 
 const ghostPath = path.join(work, 'never-created.wav')
 if (typeof hostEnterCb === 'function') hostEnterCb({ code: 'utools-audio-toolbox', type: 'files', payload: [{ path: ghostPath }] })
@@ -336,10 +385,22 @@ ok('cleanupTemp(-1) 不会清空临时目录', api.cleanupTemp(-1) === 0 && fs.e
 // guard.assertWriteDir 认所有写目录，其中还有「被拖入文件的父目录」。
 // 用它当 setConfigGuarded 的判据，等于页面能把这种目录固化成下个会话的白名单。
 ok('前置条件：源文件父目录已是写目录', guard.assertWriteDir(work).ok === true)
+// theme 走同步库，本脚本的 dbStorage 是空实现，写不进去；用本机键 artistHistory 证明「同一次的其他字段还在」
+const droppedDir = api.setConfigGuarded({ outputDir: work, artistHistory: ['Ada'] })
 ok(
   '拖入文件的父目录不能持久化为 outputDir',
-  api.setConfigGuarded({ outputDir: work }).outputDir === '',
+  droppedDir.outputDir === '' && api.getConfig().outputDir === '',
   JSON.stringify(api.getConfig().outputDir)
+)
+ok(
+  '被丢弃的 outputDir 记在 rejected 里',
+  Array.isArray(droppedDir.rejected) && droppedDir.rejected.length === 1 && droppedDir.rejected[0] === 'outputDir',
+  JSON.stringify(droppedDir.rejected)
+)
+ok(
+  'rejected 不进配置，同一次的其他字段仍然保存',
+  api.getConfig().rejected === undefined && Array.isArray(api.getConfig().artistHistory) && api.getConfig().artistHistory[0] === 'Ada',
+  JSON.stringify(api.getConfig())
 )
 
 const outPick = path.join(root, 'out-pick')
@@ -348,11 +409,11 @@ nextOpenResult = () => [outPick]
 const chosenDir = api.chooseDir('选输出目录')
 nextOpenResult = () => []
 ok('chooseDir 返回选择框里的目录', chosenDir === outPick, String(chosenDir))
-ok(
-  '选择框挑过的目录可以持久化',
-  api.setConfigGuarded({ outputDir: outPick }).outputDir === outPick,
-  JSON.stringify(api.getConfig().outputDir)
-)
+const savedDir = api.setConfigGuarded({ outputDir: outPick })
+ok('选择框挑过的目录可以持久化', savedDir.outputDir === outPick, JSON.stringify(api.getConfig().outputDir))
+ok('合法写入不带 rejected', savedDir.rejected === undefined)
+const clearedDir = api.setConfigGuarded({ outputDir: '' })
+ok('空串可以清掉自定义目录', clearedDir.outputDir === '' && clearedDir.rejected === undefined, JSON.stringify(clearedDir.outputDir))
 
 /* --------------------------- 3. 页面不能反向写白名单 --------------------------- */
 
