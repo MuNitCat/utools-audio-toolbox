@@ -25,17 +25,19 @@
 `suffix`、`lastGroup`、`targetLufs/truePeak/lra` 目前没有写入点，属于历史键。
 `params` 曾允许自由文本（歌名/艺术家等），因没有任何读写点已整键删除——同步库里不要再出现自由文本。
 
-### 本机键（`LOCAL_SCHEMA`，5 个）
+`lastFeature` 在选择侧栏入口时保存，启动时只恢复可见功能。点击隐藏当前入口会同时更新记忆值。
 
-`outputDir`、`ffmpegPath`、`ffmpegMode`、`ffmpegExtras`、`artistHistory`。
+### 本机键（`LOCAL_SCHEMA`，6 个）
 
-绝对路径类键与**用户输入**（`artistHistory`）只能放这里——同步库随账号上云，不要放过任何用户内容。`LOCAL_KEYS` 由 `LOCAL_SCHEMA` 推导，不要手写数组。
+`outputDir`、`ffmpegPath`、`ffmpegMode`、`ffmpegExtras`、`artistHistory` 和 `presets`。预设上限为 60 条，每条最多 4096 个字符，恢复时只读取该功能声明的非文件字段。
+
+绝对路径类键与**用户输入**（`artistHistory`、`presets`）只能放这里——同步库随账号上云，不要放过任何用户内容。`LOCAL_KEYS` 由 `LOCAL_SCHEMA` 推导，不要手写数组。
 
 ## 写入：`setConfig` 的顺序不能换
 
 1. `migrate()` —— 必须在整份覆盖之前，否则会把老版本的 `ffmpeg*` 静默抹掉
 2. 形状检查：非纯对象或键数 >32 整份拒绝
-3. 本机键分流：`outputDir` / `artistHistory` 过类型校验后走 `setLocal`；`ffmpeg*` 只能由 binaries 内部写，静默剥离
+3. 本机键分流：`outputDir` / `artistHistory` / `presets` 过类型校验后走 `setLocal`；`ffmpeg*` 只能由 binaries 内部写，静默剥离
 4. 同步键：`pickValid(patch, SYNC_SCHEMA)`，未登记键与非法值静默丢弃
 5. 体积：合并后超 8KB **整份拒写**（不要改成部分写入）
 6. 落库 + 写本机文件

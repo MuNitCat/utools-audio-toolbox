@@ -53,11 +53,11 @@ const DENY = new Set([
   '-shortest'
 ])
 
-const ENCODERS = new Set(['libmp3lame', 'aac', 'flac', 'pcm_s24le', 'libvorbis', 'libopus', 'alac', 'copy'])
-const VIDEO_CODECS = new Set(['copy', 'mjpeg'])
-const SAMPLE_RATES = new Set(['8000', '11025', '16000', '22050', '32000', '44100', '48000', '96000'])
+const ENCODERS = new Set(['libmp3lame', 'aac', 'flac', 'pcm_s24le', 'pcm_s16le', 'libvorbis', 'libopus', 'alac', 'copy'])
+const VIDEO_CODECS = new Set(['copy', 'mjpeg', 'png'])
+const SAMPLE_RATES = new Set(['8000', '11025', '16000', '22050', '24000', '32000', '44100', '48000', '96000'])
 const MUXERS = new Set(['ipod', 'adts', 'null', 'concat'])
-const META_KEYS = new Set(['title', 'artist', 'album', 'albumartist', 'genre', 'date', 'comment'])
+const META_KEYS = new Set(['title', 'artist', 'album', 'albumartist', 'album_artist', 'genre', 'date', 'comment'])
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp'])
 const TIME_RE = /^\d{1,7}(\.\d{1,3})?$/
 
@@ -119,6 +119,7 @@ const FILTERS = {
   highpass: (p) => paramSet(p, { f: /^\d{1,5}$/ }),
   lowpass: (p) => paramSet(p, { f: /^\d{1,5}$/ }),
   afftdn: (p) => paramSet(p, { nr: /^(6|12|24)$/, nf: /^-(30|25|20)$/, tn: /^1$/ }),
+  asetnsamples: (p) => p === 'n=4096:p=0',
   areverse: (p) => p === ''
 }
 
@@ -289,7 +290,7 @@ function checkConcatEntries(listFile, ctx) {
  * 校验 run 的完整参数数组。
  * @param {string[]} args ffmpeg 参数
  * @param {{assertRead: Function, assertWriteTarget: Function, isTemp: Function, readText: Function}} ctx 白名单能力
- * @returns {{ok: true, output: string|null, inputs: string[]}|{ok: false, error: string}}
+ * @returns {{ok: true, output: string|null, outputExists?: boolean, inputs: string[]}|{ok: false, error: string}}
  */
 function validateRunArgs(args, ctx) {
   if (!Array.isArray(args) || args.length === 0) return bad('参数为空')
@@ -361,7 +362,7 @@ function validateRunArgs(args, ctx) {
   const target = ctx.assertWriteTarget(output, { overwrite: true })
   if (!target || !target.ok) return bad((target && target.message) || `不允许的输出路径：${output}`)
 
-  return { ok: true, output, inputs }
+  return { ok: true, output, outputExists: target.exists, inputs }
 }
 
 /**

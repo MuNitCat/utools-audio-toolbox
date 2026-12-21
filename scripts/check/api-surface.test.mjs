@@ -13,6 +13,8 @@
  *
  * 直接 node scripts/check/api-surface.test.mjs 运行，不依赖测试框架。
  */
+import assert from 'node:assert/strict'
+import { TOOL_NAMES } from '../../src/core/tool-names.js'
 import Module, { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -55,11 +57,13 @@ for (const f of [enterFile, enterFile2, foreign]) fs.writeFileSync(f, 'x')
 let hostEnterCb = null
 /** 记录 openPath 真的交给了宿主的路径（用来断言「被拒时没交给宿主」） */
 const openedPaths = []
+const tools = new Map()
 /** 选择框的返回值：默认空（取消），用例可以临时改成某个目录 */
 let nextOpenResult = () => []
 
 global.window = {
   utools: {
+    registerTool: (name, handler) => tools.set(name, handler),
     dbStorage: { getItem: () => null, setItem: () => {} },
     getPath: (name) => (name === 'desktop' ? deskDir : name === 'downloads' ? tempDir : root),
     getPluginTempPath: () => tempDir,
@@ -92,6 +96,14 @@ const probeCode = async (file) => {
 /* ---------------------- 1. 接口面：页面没有写白名单的能力 ---------------------- */
 
 ok('preload 加载', Boolean(api && api.version), 'audioServices 为空')
+const { audition } = await import('../../src/core/args.js')
+let blocked = false
+try {
+  await api.renderAudition('outside', audition({ input: foreign, start: 0, output: 'preview.wav' }))
+} catch (err) {
+  blocked = /未授权/.test(err.message)
+}
+ok('未授权文件不能试听', blocked)
 ok('caps.enterFiles', Boolean(api && api.caps && api.caps.enterFiles === 1))
 
 ok('grantPaths 不在页面上', api && typeof api.grantPaths === 'undefined', typeof (api || {}).grantPaths)
@@ -139,9 +151,11 @@ const EXPECTED_KEYS = [
   'probe',
   'probeMany',
   'refreshBinaries',
+  'registerAudioTool',
   'removeFfmpegPath',
   'removeFile',
   'renameFile',
+  'renderAudition',
   'renderPreview',
   'run',
   'runCapture',
@@ -151,6 +165,14 @@ const EXPECTED_KEYS = [
   'tempDir',
   'version'
 ].sort()
+
+// 页面替换宿主函数后，仍应通过加载期冻结的引用注册清单中的工具。
+global.window.utools.registerTool = () => { throw new Error('调用了页面替换的函数') }
+assert.throws(() => api.registerAudioTool('other', () => {}), /无效/)
+assert.throws(() => api.registerAudioTool(TOOL_NAMES[0], null), /无效/)
+await import('../../src/core/register.js')
+assert.deepEqual([...tools.keys()], TOOL_NAMES)
+assert.throws(() => api.registerAudioTool(TOOL_NAMES[0], () => {}), /已注册/)
 
 const actualKeys = Object.keys(api || {}).sort()
 const missing = EXPECTED_KEYS.filter((k) => !actualKeys.includes(k))

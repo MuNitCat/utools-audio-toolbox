@@ -88,7 +88,7 @@ export default function OutputModal({ open, onClose, settings, onChange }) {
           )}
 
           <div className="field-row tight">
-            <label>覆盖同名文件</label>
+            <label>覆盖本次会话的同名产物</label>
             <label className="switch">
               <input
                 type="checkbox"
@@ -99,7 +99,7 @@ export default function OutputModal({ open, onClose, settings, onChange }) {
           </div>
 
           <div className="ff-hint">
-            关掉「覆盖同名文件」时，遇到重名会自动加 (1)(2) 后缀，不会动原文件。
+            默认重名自动编号。开启后也不会覆盖原文件或其他会话的文件。
           </div>
 
           <div className="field">

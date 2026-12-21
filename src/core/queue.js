@@ -4,15 +4,15 @@
  */
 
 import { getFeature } from './features.js'
-import * as A from './args.js'
-import { parseSilence, parseLoudnorm, planSegments, errorTail, clockTag } from './format.js'
+import { segmentOps } from './features/cutting.js'
+import { resolveParams } from './params.js'
+import { parseSilence, parseLoudnorm, planSegments, errorTail } from './format.js'
 import { getState, setState, toast } from './store.js'
-import { numberedOutput } from './paths.js'
+import { basename, pathKey, reserveOutputs } from './paths.js'
 
 const svc = () => window.audioServices
 
 let counter = 0
-let running = false
 const waiters = new Map()
 
 /**
@@ -28,12 +28,18 @@ function nextId() {
  * 局部更新单个任务字段（进度回调 10Hz 走这里，避免整表重建）。
  * @param {string} id 任务 id
  * @param {object} patch 要覆盖的字段
- * @returns {void} 无返回值
+ * @returns {object|undefined} 更新后的任务快照
  */
 function patchTask(id, patch) {
-  setState({
-    tasks: getState().tasks.map((t) => (t.id === id ? { ...t, ...patch } : t))
-  })
+  const tasks = getState().tasks
+  const index = tasks.findIndex((t) => t.id === id)
+  if (index < 0) return
+  const task = tasks[index]
+  if (Object.keys(patch).every((key) => task[key] === patch[key])) return task
+  const next = tasks.slice()
+  next[index] = { ...task, ...patch }
+  setState(patch.status === 'running' ? { tasks: next, running: true } : { tasks: next })
+  return next[index]
 }
 
 /**
@@ -59,6 +65,16 @@ function deferred(id) {
   return new Promise((resolve) => waiters.set(id, resolve))
 }
 
+function reservedPaths(inputs = []) {
+  const reserved = new Set(inputs.map(pathKey))
+  for (const task of getState().tasks) {
+    if (!['pending', 'running'].includes(task.status)) continue
+    reserved.add(pathKey(task.input))
+    for (const op of task.ops) if (op.output) reserved.add(pathKey(op.output))
+  }
+  return reserved
+}
+
 /* ------------------------------ 建任务 ------------------------------ */
 
 /**
@@ -78,26 +94,35 @@ export function buildTasks({ featureId, params, files }) {
   const usable = (files || []).filter((f) => f && f.info && f.info.ok)
   if (!usable.length) throw new Error('没有可处理的音频文件')
 
+  if (feature.multi && (usable.length < 2 || usable.length !== files.length)) {
+    throw new Error('合并需要至少两个文件，且所有所选文件均须读取成功')
+  }
+  params = resolveParams(feature, params, usable)
   const inputs = usable.map((f) => f.path)
   const infos = usable.map((f) => f.info)
   const blocks = feature.build(inputs, params, infos) || []
 
+  const reserved = reservedPaths(inputs)
+  const byPath = new Map(usable.map((f) => [f.path, f.info]))
   return blocks.map((block) => {
     const ops = (block.ops || []).map((op) => ({ ...op, args: op.args ? [...op.args] : op.args }))
+    reserveOutputs(ops, reserved, params.overwrite)
+    const outputs = ops.map((op) => op.output).filter(Boolean)
     return {
       id: nextId(),
       input: block.input || inputs[0],
-      info: infos[inputs.indexOf(block.input)] || infos[0] || {},
+      info: byPath.get(block.input) || infos[0] || {},
       inputCount: inputs.length,
+      batchPaths: reserved,
       featureId,
       featureName: feature.name,
       ops,
       originOps: ops.map((op) => ({ ...op, args: op.args ? [...op.args] : op.args })),
-      status: block.skip ? 'skipped' : 'pending',
+      status: block.skip || !ops.length ? 'skipped' : 'pending',
       progress: 0,
-      message: block.skip || '',
-      output: block.outputs && block.outputs[0] ? block.outputs[0] : ops.reduce((acc, op) => acc || op.output || '', ''),
-      outputs: block.outputs || [],
+      message: block.skip || (ops.length ? '' : '无可执行步骤'),
+      output: outputs.at(-1) || '',
+      outputs,
       error: '',
       canceled: false,
       speed: 0,
@@ -109,30 +134,29 @@ export function buildTasks({ featureId, params, files }) {
 }
 
 /**
- * 入队并开始执行（最多 2 个任务并行）。
+ * 入队并开始执行（默认 2 个任务并行）。
  * @param {{featureId: string, params: object, files: object[]}} options 入队参数
  * @returns {object[]} 刚创建的任务快照
  * @throws {Error} 建任务失败时抛出（例如没有可处理的文件）
  */
 export function enqueue(options) {
   const tasks = buildTasks(options)
-  setState({ tasks: [...getState().tasks, ...tasks] })
   for (const task of tasks) {
     if (task.status === 'pending') task.waitPromise = deferred(task.id)
   }
+  setState({ tasks: [...getState().tasks, ...tasks] })
+  waitFor(tasks).then(summarize)
   run()
   return tasks
 }
 
 /**
- * 等待这些任务全部结束（MCP 用；GUI 路径不需要）。
+ * 返回本批次任务的最终快照，独立于界面历史与重试记录。
  * @param {object[]} tasks enqueue 返回的任务
  * @returns {Promise<object[]>} 全部结束后 resolve 成任务数组
  */
 export function waitFor(tasks) {
-  const pending = tasks.filter((t) => t.waitPromise).map((t) => t.waitPromise)
-  if (!pending.length) return Promise.resolve(tasks)
-  return Promise.all(pending).then(() => tasks)
+  return Promise.all(tasks.map((task) => task.waitPromise || task))
 }
 
 /* ------------------------------ 执行 ------------------------------ */
@@ -155,9 +179,6 @@ export function setConcurrency(value) {
 /** taskId -> 取消信号。取消时立刻 reject，不等进程真的被杀掉 */
 const aborters = new Map()
 
-/** 正在跑的任务 Promise 集合，run() 靠它判断还有没有空槽 */
-const inflight = new Set()
-
 /**
  * 建一个取消信号：cancel() 调用 fire() 后，所有 race 到它的 await 立即以
  * 「已取消」失败，不再依赖杀进程是否成功（宿主的 runFFmpeg 未必支持 kill）。
@@ -177,59 +198,34 @@ function createAborter(taskId) {
 }
 
 /**
- * 起一个任务并登记到 inflight。
- * @param {object} task 任务快照
- * @returns {Promise<void>} 任务结束（成功/失败/取消）后 resolve
+ * 入队、调整并行数和任务结束时补槽。runTask 第一次等待前就会登记取消信号，
+ * 因此同一任务不会重复启动。调低上限时让已经开始的任务自然结束。
  */
-function startTask(task) {
-  const p = runTask(task).catch(() => {})
-  inflight.add(p)
-  p.then(() => inflight.delete(p))
-  return p
-}
-
-/**
- * 队列主循环：最多 concurrency 个任务并行，槽位空出来就补下一个。
- * 注意只有「填槽」和「等最早结束的那个」两件事，具体执行都在 runTask 里。
- * @returns {Promise<void>} 队列清空后 resolve
- */
-async function run() {
-  if (running) return
-  running = true
-  setState({ running: true })
-  try {
-    for (;;) {
-      while (inflight.size < concurrency) {
-        const next = getState().tasks.find((t) => t.status === 'pending')
-        if (!next) break
-        // startTask 内部会同步把状态置成 running，所以下一轮不会重复取到它
-        startTask(next)
-      }
-      if (!inflight.size) break
-      await Promise.race([...inflight])
-    }
-  } finally {
-    running = false
-    setState({ running: false })
-    summarize()
+function run() {
+  while (aborters.size < concurrency) {
+    const next = getState().tasks.find((t) => t.status === 'pending')
+    if (!next) break
+    runTask(next).then(run)
   }
+  if (!aborters.size && getState().running) setState({ running: false })
 }
 
 /**
- * 队列跑空后给一次汇总提示；多文件时再发一条系统通知（窗口可能已被关掉）。
+ * 本批结束后给一次汇总提示；多文件时再发一条系统通知（窗口可能已被关掉）。
  * @returns {void} 无返回值
  */
-function summarize() {
-  const tasks = getState().tasks
+function summarize(tasks) {
   const done = tasks.filter((t) => t.status === 'done').length
   const failed = tasks.filter((t) => t.status === 'failed').length
   const canceled = tasks.filter((t) => t.status === 'canceled').length
-  if (!done && !failed && !canceled) return
+  const skipped = tasks.filter((t) => t.status === 'skipped').length
+  if (!tasks.length) return
   const parts = []
   if (done) parts.push(`完成 ${done}`)
   if (failed) parts.push(`失败 ${failed}`)
   if (canceled) parts.push(`取消 ${canceled}`)
-  toast(parts.join(' · '), failed ? 'error' : 'success')
+  if (skipped) parts.push(`跳过 ${skipped}`)
+  toast(parts.join(' · '), failed || skipped ? 'error' : 'success')
   const api = svc()
   if (api && tasks.length > 1) {
     try {
@@ -247,7 +243,6 @@ function summarize() {
  * @throws {Error} 没检测到静音、时长未知或切不出足够长的片段时抛出
  */
 function buildSplitOps(task, text) {
-  const api = svc()
   const p = task.plan || {}
   const duration = Number(task.info && task.info.duration) || 0
   const silences = parseSilence(text)
@@ -257,36 +252,12 @@ function buildSplitOps(task, text) {
   if (duration <= 0) throw new Error('时长未知，无法切分（可改用「按时长均分」）')
 
   const segs = planSegments(duration, silences, {
-    minSegment: Number(p.minSegment) || 3,
-    pad: Number(p.pad) || 0.15
+    minSegment: p.minSegment,
+    pad: p.pad
   })
   if (!segs.length) throw new Error('切分后没有足够长的片段，试试调小「最短片段」或放宽阈值')
 
-  const format = p.format || 'flac'
-  return segs.map((seg, idx) => {
-    const output = numberedOutput(task.input, idx + 1, {
-      dir: p.outputDir || '',
-      ext: A.outputExtOf(format),
-      timeRange: `${clockTag(seg.start)}_${clockTag(seg.end)}`
-    })
-    return {
-      type: 'ffmpeg',
-      args: A.splitSegment({
-        input: task.input,
-        output,
-        start: seg.start,
-        duration: seg.end - seg.start,
-        fadeIn: p.fadeIn,
-        fadeOut: p.fadeOut,
-        format,
-        bitrate: p.bitrate,
-        threadCount: p.threadCount
-      }),
-      output,
-      weight: 1,
-      label: `切分 #${idx + 1}`
-    }
-  })
+  return segmentOps(task.input, p, segs)
 }
 
 /**
@@ -327,13 +298,12 @@ async function runTask(task) {
         console.warn('[utools-audio-toolbox] 清理异常：', cleanupErr && cleanupErr.message)
       }
     }
-    drop(currentOp && currentOp.output)
+    if (err?.stage !== 'validate' && !err?.preserveOutput) drop(currentOp && currentOp.output)
     for (const out of outputs) drop(out)
     const patch = canceled
       ? { status: 'canceled', message: '已取消', progress: 0 }
       : { status: 'failed', error: errorTail(err) || String((err && err.message) || err), message: '失败' }
-    patchTask(task.id, patch)
-    settle(task.id, { ...task, ...patch })
+    settle(task.id, patchTask(task.id, { ...patch, output: '', outputs: [] }))
   }
 
   try {
@@ -347,18 +317,24 @@ async function runTask(task) {
       patchTask(task.id, { message: op.label || '处理中' })
 
       if (op.capture) {
-        // 探测类 op 不产出文件，按「拿到文本即成功」处理（-i 单输入必然非零退出）
+        // 静音和响度分析必须正常结束，不能用半段日志进行导出。
         const res = await Promise.race([api.runCapture(task.id, op.args), signal])
         const text = res.text || ''
-        if (!res.ok && !text.trim()) {
+        if (!res.ok || !text.trim()) {
           throw res.error instanceof Error ? res.error : new Error('探测失败')
         }
         if (op.dynamic === 'splitSegments') {
           const extra = buildSplitOps(task, text)
+          // 同批次早先已完成的分段也要避让，开启覆盖时尤其如此。
+          const reserved = reservedPaths()
+          for (const key of task.batchPaths) reserved.add(key)
+          reserveOutputs(extra, reserved, task.plan.overwrite)
+          for (const op of extra) task.batchPaths.add(pathKey(op.output))
           ops.push(...extra)
           totalWeight += extra.reduce((sum, e) => sum + (e.weight || 1), 0)
         } else if (op.parse === 'loudnorm') {
-          measured = parseLoudnorm(text) || {}
+          const values = parseLoudnorm(text)
+          measured = values && Object.values(values).every(Number.isFinite) ? values : {}
         }
         doneWeight += op.weight || 1
         patchTask(task.id, { progress: Math.min(99, (doneWeight / totalWeight) * 100) })
@@ -366,12 +342,16 @@ async function runTask(task) {
       }
 
       // 两遍法第二遍：把第一遍测到的值注入
-      if (op.rebuild && measured) op.args = op.rebuild(measured)
+      if (op.rebuild && measured) {
+        op.args = op.rebuild(measured)
+        op.args[op.args.length - 1] = op.output
+      }
 
       const startedAt = Date.now()
       await Promise.race([
         api.run(task.id, op.args, {
           onProgress: (p) => {
+            if (currentOp !== op || !aborters.has(task.id)) return
             const frac = typeof p.percent === 'number' ? p.percent / 100 : 0
             const pct = Math.min(99.5, ((doneWeight + (op.weight || 1) * frac) / totalWeight) * 100)
             const speed = Number(String(p.speed || '').replace('x', '')) || 0
@@ -390,8 +370,9 @@ async function runTask(task) {
       patchTask(task.id, { progress: Math.min(99.5, (doneWeight / totalWeight) * 100) })
     }
 
-    const finalOutput = outputs[outputs.length - 1] || task.output
-    patchTask(task.id, {
+    if (!outputs.length) throw new Error('任务没有生成输出文件')
+    const finalOutput = outputs.at(-1)
+    const result = patchTask(task.id, {
       status: 'done',
       progress: 100,
       message: '完成',
@@ -399,7 +380,7 @@ async function runTask(task) {
       outputs,
       eta: 0
     })
-    settle(task.id, { ...task, status: 'done', output: finalOutput, outputs })
+    settle(task.id, result)
 
     // 频谱图/波形图：生成完直接在界面里显示，省得去目录里找
     if (task.featureId === 'visualize' && finalOutput) {
@@ -410,7 +391,7 @@ async function runTask(task) {
             preview: {
               path: finalOutput,
               dataUrl,
-              name: finalOutput.split('/').pop(),
+              name: basename(finalOutput),
               file: task.input,
               kind: (task.plan && task.plan.kind) || 'spectrum',
               source: 'full'
@@ -438,11 +419,11 @@ export function cancel(taskId) {
   const task = getState().tasks.find((t) => t.id === taskId)
   if (!task) return false
   if (task.status === 'pending') {
-    patchTask(taskId, { status: 'canceled', message: '已取消' })
-    settle(taskId, { ...task, status: 'canceled' })
+    settle(taskId, patchTask(taskId, { status: 'canceled', message: '已取消', output: '', outputs: [] }))
     return true
   }
   if (task.status === 'running') {
+    if (task.canceled) return false
     patchTask(taskId, { canceled: true, message: '正在取消…' })
     const entry = aborters.get(taskId)
     if (entry) entry.fire()
@@ -457,28 +438,53 @@ export function cancel(taskId) {
   return false
 }
 
-/**
- * 重试：用最初的 op 快照重建（避免带上上次动态展开的片段），再塞回队列。
- * @param {string} taskId 任务 id
- * @returns {boolean} 任务不存在或状态不允许重试时为 false
- */
-export function retry(taskId) {
-  const task = getState().tasks.find((t) => t.id === taskId)
-  if (!task || (task.status !== 'failed' && task.status !== 'canceled')) return false
-  const ops = (task.originOps || task.ops).map((op) => ({ ...op, args: op.args ? [...op.args] : op.args }))
-  const waitPromise = deferred(task.id)
-  setState({
-    tasks: getState().tasks.map((t) =>
-      t.id === taskId
-        ? { ...t, ops, status: 'pending', progress: 0, error: '', canceled: false, message: '', eta: 0 }
-        : t
-    )
-  })
-  // deferred 已就位，回填到任务快照上供 waitFor 使用
-  const updated = getState().tasks.find((t) => t.id === taskId)
-  if (updated) updated.waitPromise = waitPromise
+// 一次性重建所选任务。使用新的进程标识，旧进程迟到的退出通知不影响重试。
+function retryMatching(matches) {
+  const tasks = getState().tasks
+  const targets = tasks.filter((t) => matches(t) && ['failed', 'canceled'].includes(t.status))
+  if (!targets.length) return false
+  const reserved = reservedPaths(targets.map((t) => t.input))
+  const replacements = new Map()
+  try {
+    for (const task of targets) {
+      const ops = task.originOps.map((op) => ({ ...op, args: [...op.args] }))
+      reserveOutputs(ops, reserved, task.plan.overwrite)
+      const outputs = ops.map((op) => op.output).filter(Boolean)
+      replacements.set(task.id, {
+        ...task, id: nextId(), ops, batchPaths: reserved, outputs, output: outputs.at(-1) || '',
+        status: 'pending', progress: 0, speed: 0, error: '', canceled: false, message: '', eta: 0
+      })
+    }
+  } catch (err) {
+    toast(err.message, 'error')
+    return false
+  }
+  const retried = [...replacements.values()]
+  for (const task of retried) task.waitPromise = deferred(task.id)
+  setState({ tasks: tasks.map((t) => replacements.get(t.id) || t) })
+  waitFor(retried).then(summarize)
   run()
   return true
+}
+
+export function retry(taskId) {
+  return retryMatching((t) => t.id === taskId)
+}
+
+export function retryAll(status) {
+  return retryMatching((t) => t.status === status)
+}
+
+export function cancelAll() {
+  const tasks = getState().tasks
+  // 一次撤掉所有排队项，空出的并行槽不会再启动新任务。
+  setState({ tasks: tasks.map((task) => {
+    if (task.status !== 'pending') return task
+    const next = { ...task, status: 'canceled', output: '', outputs: [], message: '已取消' }
+    settle(task.id, next)
+    return next
+  }) })
+  for (const task of tasks) if (task.status === 'running') cancel(task.id)
 }
 
 /**
@@ -487,11 +493,4 @@ export function retry(taskId) {
  */
 export function clearFinished() {
   setState({ tasks: getState().tasks.filter((t) => t.status === 'pending' || t.status === 'running') })
-}
-
-/**
- * @returns {boolean} 是否有任务在跑或排队
- */
-export function isBusy() {
-  return getState().tasks.some((t) => t.status === 'running' || t.status === 'pending')
 }

@@ -372,7 +372,16 @@ function stats() {
   return { readFiles: readFiles.size, readDirs: readDirs.size, writeDirs: writeDirs.size, produced: produced.size }
 }
 
+const toolNames = new Set(require('../../shared/tool-names.json'))
+
+/** 注册只接受构建清单中的工具及函数。 */
+function assertTool(name, handler) {
+  if (!toolNames.has(name) || typeof handler !== 'function') return fail('ETOOL', '无效的音频工具或处理函数')
+  return { ok: true }
+}
+
 module.exports = {
+  assertTool,
   norm,
   isTemp,
   grantPaths,

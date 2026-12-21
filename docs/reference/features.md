@@ -2,10 +2,10 @@
 
 ## 加一个功能（GUI + 可选 MCP）
 
-1. `src/core/features.js` 的 `FEATURES` 里加对象：`{ id, group, name, desc, tool?, fields[], build() }`
+1. 在 `src/core/features/` 对应模块定义功能，并在 `src/core/features.js` 的 `FEATURES` 注册。字段包括 `{ id, group, name, desc, tool?, fields[], build() }`
 2. `build` 返回 `[{ input, ops: [{ type:'ffmpeg', args, output, weight, label }] }]`
 3. `args.js` 里加参数构造函数（**不要**在 features 里拼 args）
-4. 需要 MCP：`tool-names.js` 加名字 → `tool-schemas.js` 的 `TOOL_DEFS` 加 schema → `mcp.js` 的 `handlers` 加实现。`dist/plugin.json` 的 `tools` 由构建脚本从 `TOOL_DEFS` 生成，不用手改，也不要改根 `plugin.json`
+4. 需要 MCP：`shared/tool-names.json` 加名字 → `tool-schemas.js` 的 `TOOL_DEFS` 加 schema → `mcp.js` 的 `handlers` 加实现。`dist/plugin.json` 的 `tools` 由构建脚本从 `TOOL_DEFS` 生成，不用手改，也不要改根 `plugin.json`
 5. 需要图标：`components/Icon.jsx` 加一条 path，并在 `FEATURE_ICON` 里映射
 
 ### op 字段
@@ -20,16 +20,19 @@
 
 ## 工具名单一来源
 
-- 名字清单只有 `src/core/tool-names.js`
+- 名字清单为 `shared/tool-names.json`，前端经 `src/core/tool-names.js` 导入，preload 用它校验工具名
 - schema 只有 `src/core/tool-schemas.js` 的 `TOOL_DEFS`
 - handler 只有 `src/core/mcp.js`
 - `dist/plugin.json` 的 `tools` 由 `scripts/build-plugin.mjs` 生成；根 `plugin.json` 写了 `tools` 会直接构建失败
 
 ## `registerTool` 必须在模块加载时执行
 
-MCP 调用会在插件未打开时静默拉起插件，只等注册完成。放进 `useEffect` / 组件挂载里会导致工具调不通。入口是 `src/core/register.js`，由 `src/main.jsx` 在 App 之前顶层 import。
+MCP 调用会在插件未打开时静默拉起插件，只等注册完成。放进 `useEffect` / 组件挂载里会导致工具调不通。入口是 `src/core/register.js`，由 `src/main.jsx` 在 App 之前顶层 import。注册通过 `registerAudioTool` 交给 preload，`guard.assertTool` 校验名称和函数，再使用 `lib/host` 中绑定的宿主方法。
 
 ## 字段与界面
+
+- 字段默认值、范围、整数限制、可选项写在功能定义内。`src/core/params.js` 统一合并默认值并验证，预设恢复复用单字段规则。MCP 的数值上下限从对应功能读取。
+- `features/transcode.js`、`metadata.js`、`cutting.js`、`effects.js`、`visualize.js` 分管各类功能。`shared.js` 放复用字段和输出辅助函数。
 
 - 参数渲染是配置驱动的：`panels/Params.jsx` 的 `kindOf()` 决定分段控件 / 卡片网格 / 下拉；强制样式加 `ui: 'segment' | 'grid'`
 - `field.hint` 可以是函数，**签名固定 `(params, ctx)`**（`ctx.files` 是已载入文件，带 probe 的 info）；`switch` 字段同样支持 `hint`
@@ -60,4 +63,4 @@ MCP 调用会在插件未打开时静默拉起插件，只等注册完成。放�
 
 - `PINNED_FEATURE_IDS`：常驻，不列进勾选列表，读取配置时也要过滤掉
 - `DEFAULT_HIDDEN_FEATURES`：首屏默认收起（目前 `visualize`），改默认值要连 `preload/lib/config.js` 的 `DEFAULTS.hiddenFeatures` 一起改
-- 隐藏当前功能时要自动跳到第一个仍可见的项，否则参数面板会停在一个侧栏里找不到的功能上
+- 侧栏选择立即写入 `lastFeature`。启动恢复和隐藏当前项时共用 `restoreFeature`，无效或不可见时回到 `convert`。标记 `hidden: true` 的合并入口不再列入设置。

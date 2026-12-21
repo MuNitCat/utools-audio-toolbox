@@ -4,7 +4,7 @@
  * handler 走与 GUI 完全相同的 features.build() 路径，保证两边产出一致。
  */
 
-import { defaultParams, getFeature } from './features.js'
+import { getFeature } from './features.js'
 import { enqueue, waitFor } from './queue.js'
 import { getState, subscribe } from './store.js'
 import { TOOL_NAMES } from './tool-names.js'
@@ -73,9 +73,7 @@ function monitor(tasks, ctx) {
  * @returns {{results: object[], succeeded: number, failed: number, total: number}}
  */
 function collect(tasks) {
-  const state = getState()
-  const results = tasks.map((origin) => {
-    const cur = state.tasks.find((t) => t.id === origin.id) || origin
+  const results = tasks.map((cur) => {
     return {
       input: cur.input,
       output: cur.output || '',
@@ -110,17 +108,21 @@ async function runJob({ featureId, params, inputPaths, ctx }) {
   }
 
   const files = await prepare(inputPaths)
-  const merged = { ...defaultParams(feature), ...(params || {}) }
-  const tasks = enqueue({ featureId, params: merged, files })
+  const tasks = enqueue({ featureId, params, files })
 
   const stop = monitor(tasks, ctx)
+  let completed
   try {
-    await waitFor(tasks)
+    completed = await waitFor(tasks)
   } finally {
     stop()
   }
 
-  const summary = collect(tasks)
+  let index = 0
+  const results = feature.multi ? completed : files.map((file) => file.info.ok
+    ? completed[index++]
+    : { input: file.path, status: 'failed', error: file.error })
+  const summary = collect(results)
   if (summary.succeeded === 0) {
     const reason = summary.results.find((r) => r.error)?.error || '全部失败'
     throw new Error(reason)
@@ -189,13 +191,13 @@ const handlers = {
       inputPaths: p.inputPaths,
       ctx: p.__ctx,
       params: {
-        trackMode: p.trackMode || 'first',
-        format: p.format || 'm4a',
+        trackMode: p.trackMode,
+        format: p.format,
         bitrate: p.bitrate,
         quality: p.quality,
         sampleRate: p.sampleRate,
         channels: p.channels,
-        copy: Boolean(p.copy),
+        copy: p.copy,
         outputDir: p.outputDir,
         suffix: p.suffix,
         overwrite: p.overwrite
@@ -210,7 +212,7 @@ const handlers = {
       ctx: p.__ctx,
       params: {
         start: p.start,
-        endMode: p.end ? 'end' : 'duration',
+        endMode: p.end ? 'end' : p.duration == null ? 'eof' : 'duration',
         duration: p.duration,
         end: p.end,
         fadeIn: p.fadeIn,
@@ -265,10 +267,10 @@ const handlers = {
       inputPaths: p.inputPaths,
       ctx: p.__ctx,
       params: {
-        targetLufs: p.targetLufs === undefined ? '-18' : String(p.targetLufs),
+        targetLufs: p.targetLufs,
         truePeak: p.truePeak,
         lra: p.lra,
-        twoPass: p.twoPass === undefined ? true : p.twoPass,
+        twoPass: p.twoPass,
         format: p.format,
         bitrate: p.bitrate,
         outputDir: p.outputDir,
@@ -310,8 +312,8 @@ const handlers = {
         date: p.date,
         comment: p.comment,
         coverPath: p.coverPath,
-        extractCover: Boolean(p.extractCover),
-        coverFormat: p.coverFormat || 'jpg',
+        extractCover: p.extractCover,
+        coverFormat: p.coverFormat,
         outputDir: p.outputDir,
         suffix: p.suffix,
         overwrite: p.overwrite
@@ -324,7 +326,7 @@ const handlers = {
       featureId: 'cover',
       inputPaths: [p.inputPath],
       ctx: p.__ctx,
-      params: { format: p.format || 'jpg', outputDir: p.outputDir, suffix: p.suffix, overwrite: p.overwrite }
+      params: { format: p.format, outputDir: p.outputDir, suffix: p.suffix, overwrite: p.overwrite }
     })
     // 允许显式指定输出路径
     if (p.outputPath) {
@@ -332,12 +334,11 @@ const handlers = {
       const first = summary.results[0]
       if (first && first.output && first.output !== p.outputPath) {
         const res = api.renameFile(first.output, p.outputPath)
-        // 新 preload 返回 {ok,code,message}；旧 preload 返回布尔值，两种都要能判断失败
-        const okMove = res && typeof res === 'object' ? res.ok !== false : Boolean(res)
-        if (!okMove) {
+        if (!res?.ok) {
           const why = (res && res.message) || '目标不可写或已存在'
           throw new Error(`无法写到指定路径 ${p.outputPath}：${why}`)
         }
+        first.outputs = [p.outputPath]
         first.output = p.outputPath
       }
     }
@@ -367,14 +368,14 @@ const handlers = {
       inputPaths: p.inputPaths,
       ctx: p.__ctx,
       params: {
-        mode: p.mode || 'silence',
+        mode: p.mode,
         noise: p.noise,
         minSilence: p.minSilence,
         minSegment: p.minSegment,
         pad: p.pad,
         segmentSeconds: p.segmentSeconds,
         count: p.count,
-        format: p.format || 'flac',
+        format: p.format,
         fadeIn: p.fadeIn,
         fadeOut: p.fadeOut,
         bitrate: p.bitrate,
@@ -390,7 +391,7 @@ const handlers = {
       inputPaths: [p.inputPath],
       ctx: p.__ctx,
       params: {
-        kind: p.kind || 'spectrum',
+        kind: p.kind,
         width: p.width,
         height: p.height,
         outputDir: p.outputDir,
@@ -404,16 +405,16 @@ const handlers = {
 
 /**
  * 逐个注册工具。定义缺失时直接抛错——注册期就暴露问题，好过调用时才 404。
- * @param {object} utools 宿主对象（需带 registerTool）
+ * @param {Function} registerAudioTool 经 preload 校验的注册接口
  * @returns {number} 注册数量
  * @throws {Error} TOOL_NAMES 里有工具缺少 TOOL_DEFS 时抛出
  */
-export function registerAllTools(utools) {
+export function registerAllTools(registerAudioTool) {
   const missing = TOOL_NAMES.filter((name) => !TOOL_DEFS[name])
   if (missing.length) throw new Error(`工具缺少定义：${missing.join(', ')}`)
 
   for (const name of TOOL_NAMES) {
-    utools.registerTool(name, async (params, ctx) => {
+    registerAudioTool(name, async (params, ctx) => {
       const handler = handlers[name]
       if (!handler) throw new Error(`工具未实现：${name}`)
       return handler({ ...(params || {}), __ctx: ctx })

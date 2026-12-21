@@ -60,6 +60,7 @@ const DEFAULTS = {
   ffmpegExtras: [],
   /** 最近用过的艺术家，最多 5 个，最新的在前。只存本机（用户输入不上云） */
   artistHistory: [],
+  presets: [],
   /** 侧边栏里被取消勾选的功能 id（只是不显示，功能本身仍可用）。 */
   hiddenFeatures: ['visualize'],
   theme: 'light'
@@ -101,6 +102,7 @@ const LOCAL_SCHEMA = {
   ffmpegPath: { type: 'string', max: 1024, absolute: true },
   ffmpegMode: { type: 'enum', values: ['auto', 'custom', 'host'] },
   ffmpegExtras: { type: 'stringList', max: 16, itemMax: 1024, absolute: true },
+  presets: { type: 'stringList', max: 60, itemMax: 4096 },
   artistHistory: { type: 'stringList', max: 5, itemMax: 64 }
 }
 

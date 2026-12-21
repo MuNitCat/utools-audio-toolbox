@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { enqueue } from '../core/queue.js'
 import { quickPreview } from '../core/previewer.js'
-import { addPaths, pickFiles } from '../core/ingest.js'
+import { useMediaInput } from '../hooks/useMediaInput.js'
 import { toast, useStore } from '../core/store.js'
 import { formatBytes, formatClock } from '../core/format.js'
-import { resolveOutputDir } from '../core/output.js'
+import { checkedOutputDir } from '../core/output.js'
 import Icon from '../components/Icon.jsx'
 import Select from '../components/Select.jsx'
 
@@ -34,10 +34,10 @@ const TIPS = {
  * 即时预览由 quickPreview 渲染（临时文件），「生成完整图」才真正落盘。
  * @returns {JSX.Element}
  */
-export default function Viewer() {
+export default function Viewer({ settings }) {
   const files = useStore((s) => s.files)
   const preview = useStore((s) => s.preview)
-  const tasks = useStore((s) => s.tasks)
+  const { handleDrop, handleOver, onPick, setOver } = useMediaInput()
   const usable = useMemo(() => files.filter((f) => f.info && f.info.ok), [files])
 
   const [picked, setPicked] = useState('')
@@ -49,9 +49,9 @@ export default function Viewer() {
   const currentPath = usable.some((f) => f.path === picked) ? picked : (usable[0] && usable[0].path) || ''
   const current = usable.find((f) => f.path === currentPath) || null
 
-  const running = tasks.find(
+  const running = useStore((s) => s.tasks.find(
     (t) => t.featureId === 'visualize' && (t.status === 'running' || t.status === 'pending')
-  )
+  ))
   const shown = preview && preview.file === currentPath ? preview : null
 
   const request = async (path, k) => {
@@ -76,22 +76,8 @@ export default function Viewer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPath, kind])
 
-  const onDrop = async (e) => {
-    e.preventDefault()
-    // 这一栏没有 Stage 的拖放区，自己把 File 还原成路径再入库
-    const api = window.audioServices
-    const paths = []
-    for (const file of Array.from((e.dataTransfer && e.dataTransfer.files) || [])) {
-      const p = api ? api.pathForFile(file) : ''
-      if (p) paths.push(p)
-    }
-    if (paths.length) await addPaths(paths)
-  }
-
   const generateFull = () => {
     if (!current) return
-    const api2 = typeof window !== 'undefined' ? window.audioServices : null
-    const cfg = api2 && api2.getConfig ? api2.getConfig() : {}
     try {
       // 完整图走正常队列：会真的产出 PNG 到输出目录，失败要能看见
       enqueue({
@@ -99,12 +85,7 @@ export default function Viewer() {
         files: [current],
         params: {
           kind,
-          width: 1920,
-          height: 1080,
-          outputDir: resolveOutputDir({ mode: cfg.outputMode, dir: cfg.outputDir }),
-          suffix: `_${kind}`,
-          overwrite: false,
-          threadCount: 0
+          outputDir: checkedOutputDir(settings)
         }
       })
     } catch (err) {
@@ -112,10 +93,9 @@ export default function Viewer() {
     }
   }
 
-  const tip = TIPS[kind]
 
   return (
-    <div className="viewer" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+    <div className="viewer" onDragOver={handleOver} onDrop={handleDrop} onDragLeave={() => setOver(false)}>
       <div className="viewer-bar">
         <Select
           className="viewer-file"
@@ -141,10 +121,7 @@ export default function Viewer() {
         <button className="icon-btn" title="重新渲染" disabled={!current || loading} onClick={() => request(currentPath, kind)}>
           <Icon name="convert" />
         </button>
-        <button className="link-btn" onClick={async () => {
-          const picked2 = pickFiles()
-          if (picked2 && picked2.length) await addPaths(picked2)
-        }}>
+        <button className="link-btn" onClick={onPick}>
           添加文件
         </button>
 

@@ -6,6 +6,10 @@
 
 **`featureId === 'visualize'` 是例外**：整块换成 `panels/Viewer.jsx`，不渲染参数栏与底部工具栏。
 
+主页面通过 `useFeatureParams` 保存会话草稿，`useSettings` 和 `useBinaries` 读取设置与后端，`useProcessing` 提交任务。进度由任务列表订阅，主页面只读取队列忙闲状态。文件区和查看器共用 `useMediaInput`。
+
+时间裁剪的试听波形由 `Audition.jsx` 按 60 秒窗口加载，选区换算为文件绝对时间。它与查看器的完整 PNG 输出相互独立。
+
 ## 主题
 
 - 三档 `auto` / `light` / `dark` 在 `store.js` 的 `applyTheme()`：用 `matchMedia` 把 `auto` 解析成 `light`/`dark`，再写到 `<html data-theme>`

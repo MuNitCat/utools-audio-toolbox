@@ -1,21 +1,4 @@
-/**
- * 工具名清单：独立无依赖模块，构建脚本用它校验 plugin.json 与 registerTool 一致。
- */
+// 构建、页面和 preload 注册校验共用一份工具名清单。
+import names from '../../shared/tool-names.json' with { type: 'json' }
 
-export const TOOL_NAMES = [
-  'audio_info',
-  'audio_convert',
-  'audio_extract',
-  'audio_clip',
-  'audio_merge',
-  'audio_edit',
-  'audio_normalize',
-  'audio_denoise',
-  'audio_metadata',
-  'audio_cover',
-  'audio_trim_silence',
-  'audio_split',
-  'audio_visualize'
-]
-
-export default TOOL_NAMES
+export const TOOL_NAMES = Object.freeze(names)

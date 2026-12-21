@@ -6,8 +6,11 @@
  * 不会再出现「两份手抄、文案漂移」的情况。
  *
  * 与 mcp.js 的分工：本文件只描述「AI 能传什么」，mcp.js 负责「收到之后做什么」。
- * 刻意不 import 任何东西——构建脚本要能在没有 DOM / React 的纯 Node 环境里直接读。
+ * 字段约束从纯 JS 功能定义读取，构建时不依赖 DOM 或 React。
  */
+
+import { FEATURES } from './features.js'
+import { parameterFields } from './params.js'
 
 /* schema 片段速记：只为了少写 type/description 的样板 */
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra })
@@ -62,10 +65,10 @@ export const TOOL_DEFS = {
       {
         inputPaths: pathsOf('输入文件绝对路径列表'),
         format: str('目标格式', { enum: ['mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus', 'alac'] }),
-        bitrate: num('有损格式码率 kbps，如 192；不传则沿用源文件码率（夹在 64–320）', { minimum: 32, maximum: 512 }),
+        bitrate: num('有损格式码率 kbps，如 192；不传则沿用源文件码率（夹在 64–320）'),
         quality: str('MP3 VBR 质量 0-9（0 最高），设置后忽略 bitrate'),
-        sampleRate: num('目标采样率 Hz，如 44100 / 48000', { enum: [8000, 11025, 16000, 22050, 32000, 44100, 48000, 96000] }),
-        channels: num('目标声道数', { enum: [1, 2] }),
+        sampleRate: num('目标采样率 Hz，如 44100 / 48000'),
+        channels: num('目标声道数'),
         copy: bool('true 表示同编码直转（不重编码，最快，但不能改码率/采样率）'),
         ...OUTPUT_PROPS
       },
@@ -83,10 +86,10 @@ export const TOOL_DEFS = {
           enum: ['first', 'all', 'mix']
         }),
         format: str('目标音频格式，默认 m4a', { enum: ['mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus', 'alac'] }),
-        bitrate: num('有损格式码率 kbps；不传则沿用源音轨码率（夹在 64–320）', { minimum: 32, maximum: 512 }),
+        bitrate: num('有损格式码率 kbps；不传则沿用源音轨码率（夹在 64–320）'),
         quality: str('MP3 VBR 质量 0-9（0 最高），设置后忽略 bitrate'),
-        sampleRate: num('目标采样率 Hz', { enum: [8000, 11025, 16000, 22050, 32000, 44100, 48000, 96000] }),
-        channels: num('目标声道数', { enum: [1, 2] }),
+        sampleRate: num('目标采样率 Hz'),
+        channels: num('目标声道数'),
         copy: bool('true 表示直接复制音轨（不重编码，最快；源编码与容器不兼容时会失败）'),
         ...OUTPUT_PROPS,
         /** 提取默认不改名，与其它功能的「默认加后缀」不同，单独写清楚 */
@@ -121,7 +124,7 @@ export const TOOL_DEFS = {
         inputPaths: pathsOf('按顺序排列的输入文件绝对路径列表'),
         format: str('输出格式', { enum: ['mp3', 'm4a', 'flac', 'wav', 'ogg', 'opus'] }),
         bitrate: num('有损格式码率 kbps'),
-        mode: str('auto 自动 / copy 强制流复制 / reencode 强制重编码', { enum: ['auto', 'copy', 'reencode'] }),
+        mode: str('auto 自动 / copy 优先流复制（FLAC 或不兼容时重编码） / reencode 强制重编码', { enum: ['auto', 'copy', 'reencode'] }),
         outputName: str('输出文件名（不含扩展名），留空用第一个文件名'),
         outputDir: OUTPUT_PROPS.outputDir,
         overwrite: OUTPUT_PROPS.overwrite
@@ -136,8 +139,8 @@ export const TOOL_DEFS = {
     inputSchema: schema(
       {
         inputPaths: pathsOf('输入文件绝对路径列表'),
-        speed: num('速度倍率 0.25-4，1 表示不变', { minimum: 0.25, maximum: 4 }),
-        gainDb: num('增益 dB，正数变大', { minimum: -30, maximum: 30 }),
+        speed: num('速度倍率 0.25-4，1 表示不变'),
+        gainDb: num('增益 dB，正数变大'),
         fadeIn: num('淡入秒数'),
         fadeOut: num('淡出秒数'),
         format: str('输出格式', { enum: ['mp3', 'm4a', 'flac', 'wav', 'ogg', 'opus'] }),
@@ -154,9 +157,9 @@ export const TOOL_DEFS = {
     inputSchema: schema(
       {
         inputPaths: pathsOf('输入文件绝对路径列表'),
-        targetLufs: num('目标响度 LUFS，常用 -16 / -18 / -20 / -23', { minimum: -70, maximum: -5 }),
-        truePeak: num('真峰值 dBTP，默认 -3', { minimum: -9, maximum: 0 }),
-        lra: num('响度范围 LRA，默认 11', { minimum: 1, maximum: 50 }),
+        targetLufs: num('目标响度 LUFS，常用 -16 / -18 / -20 / -23'),
+        truePeak: num('真峰值 dBTP，默认 -3'),
+        lra: num('响度范围 LRA，默认 11'),
         twoPass: bool('是否两遍法，默认 true'),
         format: str('输出格式', { enum: ['mp3', 'm4a', 'flac', 'wav', 'ogg', 'opus'] }),
         bitrate: num('有损格式码率 kbps'),
@@ -226,7 +229,7 @@ export const TOOL_DEFS = {
     inputSchema: schema(
       {
         inputPaths: pathsOf('输入文件绝对路径列表'),
-        threshold: num('静音阈值 dB，默认 -40', { minimum: -60, maximum: -10 }),
+        threshold: num('静音阈值 dB，默认 -40'),
         keepEdge: num('保留边缘静音秒数，默认 0.1'),
         format: str('输出格式', { enum: ['mp3', 'm4a', 'flac', 'wav', 'ogg', 'opus'] }),
         bitrate: num('有损格式码率 kbps'),
@@ -238,14 +241,14 @@ export const TOOL_DEFS = {
 
   audio_split: {
     description:
-      '把长音频切成多段。mode=silence 按静音自动切（先检测静音再逐段导出，适合长篇音声/ASMR）；mode=duration 按时长均分；mode=count 按份数均分。命名格式：原名_序号_开始_结束。',
+      '把长音频切成多段。mode=silence 按静音自动切（先检测静音再逐段导出，适合长篇音声/ASMR）；mode=duration 按固定时长切分，保留末段；mode=count 按份数均分。命名格式：原名_序号_开始_结束。',
     inputSchema: schema(
       {
         inputPaths: pathsOf('输入文件绝对路径列表'),
         mode: str('切分方式', { enum: ['silence', 'duration', 'count'] }),
-        noise: num('静音判定阈值 dB，默认 -35；切不出来就调到 -30 或更高', { minimum: -60, maximum: -10 }),
-        minSilence: num('多长的静音才算分隔，秒，默认 0.8', { minimum: 0.2, maximum: 10 }),
-        minSegment: num('最短片段秒数，默认 3，低于它的碎片会被并掉', { minimum: 1, maximum: 600 }),
+        noise: num('静音判定阈值 dB，默认 -35；切不出来就调到 -30 或更高'),
+        minSilence: num('多长的静音才算分隔，秒，默认 0.8'),
+        minSegment: num('最短片段秒数，默认 3，低于它的碎片会被并掉'),
         pad: num('切点两侧保留的静音秒数，默认 0.15'),
         segmentSeconds: num('mode=duration 时每段秒数，默认 600'),
         count: num('mode=count 时切几份'),
@@ -274,5 +277,23 @@ export const TOOL_DEFS = {
       },
       ['inputPath']
     )
+  }
+}
+
+// 隐藏的单项快捷功能与主功能共用工具名，只采用主功能的参数范围。
+for (const feature of FEATURES) {
+  if (feature.hidden || !feature.tool) continue
+  const properties = TOOL_DEFS[feature.tool].inputSchema.properties
+  for (const [key, field] of parameterFields(feature)) {
+    const schema = properties[key]
+    if (!schema) continue
+    if (field.type === 'number') {
+      schema.minimum = field.min
+      schema.maximum = field.max
+      if (field.integer) schema.type = 'integer'
+    } else if (field.type === 'select' && !schema.enum) {
+      const values = field.options.map((option) => option.value).filter((value) => value !== '')
+      schema.enum = schema.type === 'number' ? values.map(Number) : values
+    }
   }
 }

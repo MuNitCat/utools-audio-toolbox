@@ -293,7 +293,7 @@ async function main() {
   await cp(path.join(root, 'logo.png'), path.join(dist, 'logo.png'))
 
   // 4. 校验产物
-  const required = ['index.html', 'plugin.json', 'logo.png', 'preload/index.js', 'shared/exts.json']
+  const required = ['index.html', 'plugin.json', 'logo.png', 'preload/index.js', 'shared/exts.json', 'shared/tool-names.json']
   for (const file of required) {
     const full = path.join(dist, file)
     const st = await stat(full).catch(() => null)

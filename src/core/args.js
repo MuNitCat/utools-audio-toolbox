@@ -62,17 +62,13 @@ export function codecArgs(format, opts = {}) {
 
 /**
  * 无编码器声明的纯容器拷贝（同编码直转）。
- * 注意 -ar / -ac 与 -c:a copy 同时出现时由 ffmpeg 决定是否重编码，别指望这里兜底。
  * @param {string} format CONTAINERS 的键
- * @param {{sampleRate?: number, channels?: number}} [opts]
  * @returns {string[]} 参数片段
  */
-function copyArgs(format, opts = {}) {
+function copyArgs(format) {
   const c = CONTAINERS[format]
   const args = ['-c:a', 'copy']
   if (c && c.muxer) args.push('-f', c.muxer)
-  if (opts.sampleRate) args.push('-ar', String(Math.round(Number(opts.sampleRate))))
-  if (opts.channels) args.push('-ac', String(Math.round(Number(opts.channels))))
   return args
 }
 
@@ -85,9 +81,15 @@ export function metaArgs(tags = {}) {
   const args = []
   for (const [key, value] of Object.entries(tags)) {
     if (value === undefined || value === null || value === '') continue
-    args.push('-metadata', `${key}=${value}`)
+    args.push('-metadata', `${key === 'albumArtist' ? 'album_artist' : key}=${value}`)
   }
   return args
+}
+
+/** 试听始终限定为一分钟的双声道 PCM，临时目标由桥接层生成。 */
+export function audition({ input, start, output }) {
+  return [...BASE, '-ss', Number(start).toFixed(3), '-i', input, '-t', '60', ...AUDIO_MAP,
+    '-c:a', 'pcm_s16le', '-ar', '24000', '-ac', '2', output]
 }
 
 /* -------------------------------- 转码 -------------------------------- */
@@ -110,7 +112,7 @@ export function metaArgs(tags = {}) {
  */
 export function convert({ input, output, format, bitrate, quality, compression, sampleRate, channels, copy = false, threadCount = 0 }) {
   const args = [...BASE, '-i', input, ...AUDIO_MAP]
-  args.push(...(copy ? copyArgs(format, { sampleRate, channels }) : codecArgs(format, { bitrate, quality, compression, sampleRate, channels })))
+  args.push(...(copy ? copyArgs(format) : codecArgs(format, { bitrate, quality, compression, sampleRate, channels })))
   args.push(...threads(threadCount), output)
   return args
 }
@@ -165,7 +167,7 @@ export function extractAudio({
     args.push(...codecArgs(format, { bitrate, quality, sampleRate, channels }))
   } else {
     args.push('-map', `0:a:${Math.max(0, Math.round(Number(track) || 0))}`, '-vn', '-sn', '-dn')
-    args.push(...(copy ? copyArgs(format, { sampleRate, channels }) : codecArgs(format, { bitrate, quality, sampleRate, channels })))
+    args.push(...(copy ? copyArgs(format) : codecArgs(format, { bitrate, quality, sampleRate, channels })))
   }
 
   args.push(...threads(threadCount), output)
@@ -188,21 +190,23 @@ export function extractAudio({
  * @param {number} [opts.threadCount] 线程数
  * @returns {string[]} 参数数组
  */
-export function clip({ input, output, start = 0, duration = 0, end = 0, fadeIn = 0, fadeOut = 0, format, bitrate, copy = false, threadCount = 0 }) {
+export function clip({ input, output, start = 0, duration = 0, end = 0, sourceDuration = 0, fadeIn = 0, fadeOut = 0, format, bitrate, copy = false, threadCount = 0 }) {
   const args = [...BASE]
+  const len = Number((Number(duration) > 0 ? Number(duration) : Math.max(0, Number(end) - Number(start))).toFixed(3))
+  start = Number(Number(start).toFixed(3))
   if (copy) {
     args.push('-ss', String(Number(start) || 0), '-i', input)
-    if (duration > 0) args.push('-t', String(Number(duration)))
-    else if (end > 0) args.push('-to', String(Number(end)))
+    if (len > 0) args.push('-t', String(len))
     args.push(...AUDIO_MAP, ...copyArgs(format), ...threads(threadCount), output)
     return args
   }
 
-  const len = Number(duration) > 0 ? Number(duration) : Math.max(0, Number(end) - Number(start))
   const filters = []
   if (fadeIn > 0) filters.push(`afade=t=in:st=0:d=${Number(fadeIn)}`)
-  if (fadeOut > 0 && len > 0) {
-    const st = Math.max(0, len - Number(fadeOut))
+  // 裁到末尾时不传 -t，仅用已知源时长定位淡出。
+  const fadeLength = len || (Number(sourceDuration) - start)
+  if (fadeOut > 0 && fadeLength > 0) {
+    const st = Math.max(0, fadeLength - Number(fadeOut))
     filters.push(`afade=t=out:st=${st.toFixed(3)}:d=${Number(fadeOut)}`)
   }
 
@@ -267,7 +271,7 @@ export function mergeReencode({ inputs, output, format, bitrate, sampleRate = 48
  */
 export function atempoChain(speed) {
   const target = Number(speed)
-  if (!target || Math.abs(target - 1) < 0.001) return []
+  if (!Number.isFinite(target) || target <= 0 || Math.abs(target - 1) < 0.001) return []
   const chain = []
   let rest = target
   while (rest > 2) {
@@ -282,12 +286,21 @@ export function atempoChain(speed) {
   return chain
 }
 
+export const EDIT_STEPS = [
+  { key: 'denoise', label: '降噪' },
+  { key: 'speed', label: '变速不变调' },
+  { key: 'gain', label: '音量增益' },
+  { key: 'fade', label: '淡入淡出' },
+  { key: 'normalize', label: '响度标准化（单遍）' }
+]
+
 /**
- * 变速 / 增益 / 淡入淡出合成一条滤镜链，只重编码一次。
+ * 按用户指定的顺序串联滤镜，只重编码一次。
  * 增益超过 +6dB 自动挂 alimiter，否则很容易削波。
  * @param {object} opts 见下
  * @param {string} opts.input 输入文件
  * @param {string} opts.output 输出文件
+ * @param {string[]} [opts.steps] 参与处理的步骤，按执行顺序排列
  * @param {number} [opts.speed] 速度倍率
  * @param {number} [opts.gainDb] 增益 dB
  * @param {number} [opts.fadeIn] 淡入秒数
@@ -298,21 +311,37 @@ export function atempoChain(speed) {
  * @param {number} [opts.threadCount] 线程数
  * @returns {string[]} 参数数组
  */
-export function edit({ input, output, speed = 1, gainDb = 0, fadeIn = 0, fadeOut = 0, duration = 0, format, bitrate, threadCount = 0 }) {
+export function edit({
+  input, output, speed = 1, gainDb = 0, fadeIn = 0, fadeOut = 0, duration = 0,
+  format, bitrate, threadCount = 0, strength, targetLufs = -18, tags = {},
+  steps = ['speed', 'gain', 'fade']
+}) {
   const filters = []
-  filters.push(...atempoChain(speed))
-  if (Number(gainDb) !== 0) filters.push(`volume=${Number(gainDb)}dB`)
-  if (Number(gainDb) > 6) filters.push('alimiter=limit=0.98')
-  if (fadeIn > 0) filters.push(`afade=t=in:st=0:d=${Number(fadeIn)}`)
-  if (fadeOut > 0 && duration > 0) {
-    const effective = duration / (Number(speed) || 1)
-    const st = Math.max(0, effective - Number(fadeOut))
-    filters.push(`afade=t=out:st=${st.toFixed(3)}:d=${Number(fadeOut)}`)
+  let length = duration
+  for (const step of steps) {
+    if (step === 'denoise') filters.push(...denoiseFilters(strength, 70, 16000))
+    if (step === 'speed') {
+      filters.push(...atempoChain(speed))
+      length /= Number(speed) || 1
+    }
+    if (step === 'gain' && Number(gainDb)) {
+      filters.push(`volume=${Number(gainDb)}dB`)
+      if (Number(gainDb) > 6) filters.push('alimiter=limit=0.98')
+    }
+    if (step === 'fade') {
+      if (fadeIn > 0) filters.push(`afade=t=in:st=0:d=${Number(fadeIn)}`)
+      if (fadeOut > 0 && length > 0) {
+        filters.push(`afade=t=out:st=${Math.max(0, length - fadeOut).toFixed(3)}:d=${Number(fadeOut)}`)
+      }
+    }
+    if (step === 'normalize') filters.push(`loudnorm=I=${Number(targetLufs)}:TP=-3:LRA=11`)
   }
-
   const args = [...BASE, '-i', input, ...AUDIO_MAP]
+  // 短音频经过 loudnorm 后可能整段作为一帧送到 FLAC，限制帧长且不补静音。
+  if (format === 'flac' && steps.includes('normalize')) filters.push('asetnsamples=n=4096:p=0')
   if (filters.length) args.push('-af', filters.join(','))
-  args.push(...codecArgs(format, { bitrate }), ...threads(threadCount), output)
+  const sampleRate = steps.includes('normalize') ? 48000 : undefined
+  args.push(...codecArgs(format, { bitrate, sampleRate }), ...metaArgs(tags), ...threads(threadCount), output)
   return args
 }
 
@@ -360,7 +389,8 @@ export function loudnormApply({ input, output, targetLufs = -18, truePeak = -3, 
     )
   }
   parts.push('print_format=summary')
-  const args = [...BASE, '-i', input, ...AUDIO_MAP, '-af', `loudnorm=${parts.join(':')}`]
+  const tail = format === 'flac' ? ',asetnsamples=n=4096:p=0' : ''
+  const args = [...BASE, '-i', input, ...AUDIO_MAP, '-af', `loudnorm=${parts.join(':')}${tail}`]
   // loudnorm 内部会升到 192kHz，必须显式拉回目标采样率
   args.push(...codecArgs(format, { bitrate, sampleRate: 48000 }), ...threads(threadCount), output)
   return args
@@ -386,14 +416,19 @@ const DENOISE_PRESETS = {
  * @returns {string[]} 参数数组
  */
 export function denoise({ input, output, strength = 'medium', highpass = 70, lowpass = 16000, format, bitrate, threadCount = 0 }) {
+  const chain = denoiseFilters(strength, highpass, lowpass)
+  const args = [...BASE, '-i', input, ...AUDIO_MAP, '-af', chain.join(',')]
+  args.push(...codecArgs(format, { bitrate }), ...threads(threadCount), output)
+  return args
+}
+
+function denoiseFilters(strength, highpass, lowpass) {
   const preset = DENOISE_PRESETS[strength] || DENOISE_PRESETS.medium
   const chain = []
   if (Number(highpass) > 0) chain.push(`highpass=f=${Number(highpass)}`)
   chain.push(`afftdn=nr=${preset.nr}:nf=${preset.nf}:tn=1`)
   if (Number(lowpass) > 0) chain.push(`lowpass=f=${Number(lowpass)}`)
-  const args = [...BASE, '-i', input, ...AUDIO_MAP, '-af', chain.join(',')]
-  args.push(...codecArgs(format, { bitrate }), ...threads(threadCount), output)
-  return args
+  return chain
 }
 
 /* ----------------------------- 元数据与封面 ----------------------------- */
@@ -405,12 +440,13 @@ export function denoise({ input, output, strength = 'medium', highpass = 70, low
  * @param {string} opts.input 输入文件
  * @param {string} opts.output 输出文件
  * @param {Record<string, string>} [opts.tags] 要写入的标签
- * @param {string} [opts.coverPath] 新封面图片路径；空表示沿用原封面
+ * @param {string} [opts.coverPath] 新封面图片路径
+ * @param {boolean} [opts.keepCover] 输入有内嵌封面且未指定新封面时保留原图
  * @param {string} opts.format 输出容器
  * @param {number} [opts.threadCount] 线程数
  * @returns {string[]} 参数数组
  */
-export function writeMetadata({ input, output, tags = {}, coverPath = '', format, threadCount = 0 }) {
+export function writeMetadata({ input, output, tags = {}, coverPath = '', keepCover = false, format, threadCount = 0 }) {
   const args = [...BASE, '-i', input]
   const hasCover = Boolean(coverPath)
   if (hasCover) args.push('-i', coverPath)
@@ -421,6 +457,8 @@ export function writeMetadata({ input, output, tags = {}, coverPath = '', format
     if (format === 'flac') args.push('-c:v', 'copy')
     else args.push('-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p')
     args.push('-disposition:v:0', 'attached_pic')
+  } else if (keepCover) {
+    args.push('-map', '0:a:0', '-map', '0:v:0', '-c:v', 'copy', '-disposition:v:0', 'attached_pic')
   } else {
     args.push(...AUDIO_MAP)
   }
@@ -434,14 +472,15 @@ export function writeMetadata({ input, output, tags = {}, coverPath = '', format
 }
 
 /**
- * 取内嵌封面：只取一帧、直接复制编码，不重编码。
+ * 提取封面时按目标格式编码，保证文件内容与扩展名一致。
  * @param {object} opts 见下
  * @param {string} opts.input 输入音频
  * @param {string} opts.output 输出的图片路径
  * @returns {string[]} 参数数组
  */
 export function extractCover({ input, output }) {
-  return [...BASE, '-i', input, '-map', '0:v:0', '-c:v', 'copy', '-frames:v', '1', output]
+  const encoder = output.toLowerCase().endsWith('.png') ? 'png' : 'mjpeg'
+  return [...BASE, '-i', input, '-map', '0:v:0', '-c:v', encoder, '-frames:v', '1', output]
 }
 
 /* -------------------------------- ASMR -------------------------------- */
@@ -480,8 +519,8 @@ export function splitSegment({ input, output, start = 0, duration = 0, fadeIn = 
     const st = Math.max(0, Number(duration) - Number(fadeOut))
     filters.push(`afade=t=out:st=${st.toFixed(3)}:d=${Number(fadeOut)}`)
   }
-  const args = [...BASE, '-ss', String(Number(start) || 0), '-i', input]
-  if (Number(duration) > 0) args.push('-t', String(Number(duration)))
+  const args = [...BASE, '-ss', Number(start).toFixed(3), '-i', input]
+  if (Number(duration) > 0) args.push('-t', Number(duration).toFixed(3))
   args.push(...AUDIO_MAP)
   if (filters.length) args.push('-af', filters.join(','))
   args.push(...codecArgs(format, { bitrate }), ...threads(threadCount), output)
@@ -527,12 +566,4 @@ export function visualize({ input, output, kind = 'spectrum', width = 1920, heig
       ? `showwavespic=s=${size}:colors=#4C9AFF:split_channels=0`
       : `showspectrumpic=s=${size}:legend=1:scale=log`
   return [...BASE, '-i', input, '-lavfi', filter, '-frames:v', '1', output]
-}
-
-/**
- * 能力表探测：结果由 binaries 缓存，界面用来判断有哪些编码器可用。
- * @returns {string[]} 参数数组（`ffmpeg -encoders`）
- */
-export function listEncoders() {
-  return [...BASE, '-encoders']
 }

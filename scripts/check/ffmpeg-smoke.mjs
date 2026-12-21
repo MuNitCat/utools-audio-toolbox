@@ -49,7 +49,7 @@ const A = await import('../../src/core/args.js')
 
 let pass = 0
 const fails = []
-const ok = (name, cond, detail = '') => (cond ? (pass += 1) : fails.push(`${name}${detail ? ' → ' + String(detail).slice(0, 200) : ''}`))
+const ok = (name, cond, detail = '') => (cond ? (pass += 1) : fails.push(`${name}${detail ? ' → ' + String(detail).slice(0, 2500) : ''}`))
 
 ok('preload 加载', Boolean(api && api.version), 'audioServices 为空')
 ok('caps.guard', api.caps && api.caps.guard === 1)
@@ -70,6 +70,29 @@ try {
   ok('产物编码为 aac', /aac/.test(probe), probe.trim())
 } catch (err) {
   ok('转换产出文件', false, err.message)
+}
+
+// 遍历其余容器，确认真实的封装能通过输出检查。本机缺少可选编码器时跳过对应格式。
+const encoders = execFileSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' })
+for (const format of ['aac', 'mp3', 'alac', 'opus', 'ogg']) {
+  const { encoder, ext } = A.CONTAINERS[format]
+  if (!encoders.includes(' ' + encoder + ' ')) {
+    const opus = path.join(outDir, 'check-opus.opus')
+    if (format === 'ogg' && fs.existsSync(opus)) {
+      const output = path.join(outDir, 'check-copy.ogg')
+      await api.run('ogg-copy', A.convert({ input: opus, output, format, copy: true }))
+      ok('Ogg 封装检查', fs.statSync(output).size > 0)
+    }
+    console.log('跳过本机缺少的编码器', encoder)
+    continue
+  }
+  const output = path.join(outDir, 'check-' + format + '.' + ext)
+  try {
+    await api.run('check-' + format, A.convert({ input: src, output, format, bitrate: 128 }))
+    ok(format + ' 产出有效', fs.statSync(output).size > 0)
+  } catch (err) {
+    ok(format + ' 转换或校验失败', false, err.tail || err.message)
+  }
 }
 
 // 2. 本次产出可以删
@@ -122,6 +145,38 @@ try {
   outRejected = err && err.code === 'EARGS_INVALID'
 }
 ok('越权输出被拒', outRejected)
+
+// 试听、拖选后的毫秒裁剪、封面保留和自定义处理流程。
+try {
+  const { loadAudition } = await import('../../src/core/audition.js')
+  const clip = await loadAudition(src, 1, 'test')
+  ok('试听从第 1 秒开始，返回两秒波形', Math.abs(clip.duration - 2) < 0.01 && clip.path.length > 480)
+  ok('试听结束后清掉临时 WAV', !fs.readdirSync(tempDir).some((file) => file.endsWith('.wav')))
+  const part = path.join(outDir, 'part.wav')
+  await api.run('clip', A.clip({ input: src, output: part, format: 'wav', start: 0.232, end: 1.414 }))
+  const clipped = await api.probe(part)
+  ok('裁剪范围正确', Math.abs(clipped.duration - 1.182) < 0.01, clipped.duration)
+  const edited = path.join(outDir, 'edited.flac')
+  await api.run('edit', A.edit({
+    input: src, output: edited, format: 'flac', speed: 1.5, duration: 3, gainDb: 2, fadeOut: 0.2,
+    steps: ['denoise', 'speed', 'gain', 'fade', 'normalize'], tags: { artist: '测试' }
+  }))
+  const info = await api.probe(edited)
+  ok('组合处理变速及响度采样率', Math.abs(info.duration - 2) < 0.1 && info.sampleRate === 48000, JSON.stringify(info))
+  const picture = path.join(outDir, 'wave.png')
+  await api.run('wave', A.visualize({ input: src, output: picture, kind: 'waveform', width: 400, height: 200 }))
+  const withCover = path.join(outDir, 'cover.flac')
+  await api.run('cover', A.writeMetadata({ input: edited, output: withCover, format: 'flac', coverPath: picture, tags: { title: '原题' } }))
+  const tagged = path.join(outDir, 'tagged.flac')
+  await api.run('tags', A.writeMetadata({ input: withCover, output: tagged, format: 'flac', keepCover: true, tags: { artist: '新作者' } }))
+  const meta = await api.probe(tagged)
+  ok('写艺术家时保留封面和标题', meta.hasCover && Object.values(meta.tags).includes('原题') && Object.values(meta.tags).includes('新作者'), JSON.stringify(meta))
+  const jpg = path.join(outDir, 'converted.jpg')
+  await api.run('jpg', A.extractCover({ input: tagged, output: jpg }))
+  ok('PNG 封面导出为真实 JPEG', fs.readFileSync(jpg).readUInt16BE() === 0xffd8)
+} catch (err) {
+  ok('试听、裁剪、流程与标签封面', false, err.tail || err.message)
+}
 
 fs.rmSync(root, { recursive: true, force: true })
 

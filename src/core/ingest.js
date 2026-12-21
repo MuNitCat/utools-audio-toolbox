@@ -1,8 +1,8 @@
-import { addFiles, getState, setState, updateFile, removeFiles, toast } from './store.js'
+import { addFiles, getState, setState, toast } from './store.js'
 import { AUDIO_EXTS, VIDEO_EXTS } from './paths.js'
 
 /**
- * 进行中的探测任务：jobId -> true。
+ * 进行中的探测任务：jobId -> 取消状态。
  * 放在模块级而不是 store 里：jobId 只在「取消」这一瞬间有用，写进 store 只会制造过期状态。
  */
 const activeJobs = new Map()
@@ -16,15 +16,15 @@ function newJobId() {
 
 /**
  * 取消所有进行中的读取。preload 会把未开始项标 canceled，正在跑的尽量中断。
- * 旧 preload 没有 cancelProbe，这里静默跳过（界面按钮也按 caps 隐藏）。
+ * 目录扫描结束后同样检查标记，避免取消后又开始探测。
  * @returns {void} 无返回值
  */
 export function cancelProbing() {
   const api = typeof window !== 'undefined' ? window.audioServices : null
-  if (!api || typeof api.cancelProbe !== 'function') return
-  for (const jobId of activeJobs.keys()) {
+  for (const [jobId, job] of activeJobs) {
+    job.canceled = true
     try {
-      api.cancelProbe(jobId)
+      api?.cancelProbe?.(jobId)
     } catch (_) {}
   }
 }
@@ -43,63 +43,68 @@ export async function addPaths(rawPaths) {
   const api = typeof window !== 'undefined' ? window.audioServices : null
   if (!api) return 0
 
-  const collected = []
-  for (const p of rawPaths || []) {
-    if (!p) continue
-    try {
-      if (api.isDir(p)) {
-        // listMedia 是异步的：大目录分批让出事件循环，这里必须等它结束再探测
-        if (typeof api.listMedia === 'function') {
-          const found = await api.listMedia(p, { recursive: true })
-          if (Array.isArray(found)) collected.push(...found)
-        }
-      } else {
-        collected.push(p)
-      }
-    } catch (_) {}
-  }
-
-  // 先按已有列表去重，再交给 store；否则同一个文件会被探测两遍
-  const existing = new Set(getState().files.map((f) => f.path))
-  const fresh = [...new Set(collected)].filter((p) => !existing.has(p))
-  if (!fresh.length) return 0
-
-  addFiles(fresh.map((p) => ({ path: p, info: null, error: '' })))
-  setState({ probing: getState().probing + fresh.length })
-
   const jobId = newJobId()
-  activeJobs.set(jobId, true)
-  /** 已收到回调的路径（含取消占位），用来算 finally 还要退掉多少计数 */
-  const settled = new Set()
-  /** 被取消的路径：这些行不该留在列表里显示「读取中…」 */
-  const canceled = new Set()
+  const job = { canceled: false }
+  activeJobs.set(jobId, job)
+  // 展开目录期间也要锁住开始按钮，避免只处理旧列表。
+  setState((s) => ({ scanning: s.scanning + 1 }))
+  let pending = 0
+  const results = new Map()
+  const flush = () => {
+    if (!results.size) return
+    setState((s) => ({
+      files: s.files.map((f) => {
+        const info = f.jobId === jobId && results.get(f.path)
+        return info ? { ...f, info, error: info.ok ? '' : info.error || '读取失败' } : f
+      }),
+      probing: s.probing - results.size
+    }))
+    pending -= results.size
+    results.clear()
+  }
 
   try {
-    await api.probeMany(
-      fresh,
-      (info) => {
-        settled.add(info.path)
-        if (info.canceled) {
-          canceled.add(info.path)
-          return
+    const collected = []
+    for (const p of rawPaths || []) {
+      if (job.canceled) return 0
+      if (!p) continue
+      try {
+        if (api.isDir(p)) {
+          // listMedia 是异步的：大目录分批让出事件循环，这里必须等它结束再探测
+          const found = await api.listMedia(p, { recursive: true })
+          for (const file of found) collected.push(file)
+        } else {
+          collected.push(p)
         }
-        updateFile(info.path, { info, error: info.ok ? '' : info.error })
-        setState((s) => ({ probing: Math.max(0, s.probing - 1) }))
-      },
-      { jobId }
-    )
+      } catch (_) {}
+    }
+    if (job.canceled) return 0
+    const existing = new Set(getState().files.map((f) => f.path))
+    const fresh = [...new Set(collected)].filter((p) => !existing.has(p))
+    if (!fresh.length) return 0
+    pending = fresh.length
+    addFiles(fresh.map((path) => ({ path, info: null, error: '', jobId, selected: true })))
+    setState((s) => ({ probing: s.probing + pending }))
+    const remaining = new Set(fresh)
+    await api.probeMany(fresh, (info) => {
+      if (job.canceled || info.canceled || !activeJobs.has(jobId) || !remaining.delete(info.path)) return
+      if (!results.size) queueMicrotask(flush)
+      results.set(info.path, info)
+    }, { jobId })
+    return fresh.length
   } catch (err) {
-    toast((err && err.message) || '读取失败', 'error')
+    toast(err.message || '读取失败', 'error')
+    return 0
   } finally {
     activeJobs.delete(jobId)
-    if (canceled.size) removeFiles([...canceled])
-    // 兜底：probeMany 抛错或早退时回调不会跑满，把剩余计数一次退干净，
-    // 否则标题栏的「读取中 N」会永久挂住
-    const rest = fresh.length - settled.size
-    if (rest > 0) setState((s) => ({ probing: Math.max(0, s.probing - rest) }))
+    flush()
+    // 按任务标识清理，避免旧批次误删用户刚重新添加的同路径文件。
+    setState((s) => ({
+      scanning: s.scanning - 1,
+      probing: s.probing - pending,
+      files: pending ? s.files.filter((f) => f.jobId !== jobId || f.info) : s.files
+    }))
   }
-
-  return fresh.length
 }
 
 /**

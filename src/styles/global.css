@@ -1670,3 +1670,242 @@ body.modal-open .toast {
   font-family: var(--mono);
 }
 
+
+/* 批量选择和试听共用原有工作区，窄窗口优先保留文件名。 */
+.titlebar .right {
+  flex: 0 1 auto;
+  flex-direction: row;
+}
+
+.output-label,
+.audition strong,
+.task-foot span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.output-label {
+  color: var(--text-2);
+  font-size: 12px;
+  max-width: 42%;
+}
+
+.footer .btn-primary,
+.preset-tools .link-btn,
+.stage .link-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.preset-tools,
+.workflow,
+.audition {
+  display: grid;
+  gap: 6px;
+}
+
+.preset-tools .sel,
+.preset-tools .input,
+.audition input {
+  min-width: 0;
+  flex: 1;
+}
+
+.workflow {
+  padding: 8px 10px;
+  background: var(--bg-soft);
+  border-radius: var(--radius-sm);
+}
+
+.workflow label {
+  flex: 1;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.workflow .inline {
+  min-height: 24px;
+}
+
+.workflow button,
+.audition-btn {
+  color: var(--accent);
+  border-radius: 4px;
+}
+
+.workflow button:hover,
+.audition-btn:hover {
+  background: var(--accent-soft);
+}
+
+.workflow button:disabled,
+.stage button:disabled,
+.preset-tools button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.stage input,
+.workflow input {
+  accent-color: var(--accent);
+  vertical-align: middle;
+  cursor: pointer;
+  margin: 0;
+}
+
+.file-tools,
+.stage-head,
+.tasks-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  color: var(--text-2);
+}
+
+.stage-head {
+  padding: 9px 10px;
+}
+
+.file-tools {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.stage-list {
+  padding: 4px 9px 10px;
+  min-height: 54px;
+}
+
+.file-item {
+  gap: 6px;
+  padding: 7px 6px;
+  flex: none;
+}
+
+.file-item.listening {
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.file-item .name {
+  min-width: 52px;
+  flex: 1 1 90px;
+}
+
+.grip,
+.audition-btn {
+  padding: 2px;
+}
+
+.grip {
+  cursor: grab;
+  color: var(--text-3);
+  font-size: 16px;
+}
+
+.audition-btn {
+  font-size: 11px;
+}
+
+.tasks {
+  padding: 0 9px 8px;
+  flex-shrink: 1;
+  min-height: 56px;
+}
+
+.tasks-head {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  padding: 7px 0;
+  z-index: 1;
+}
+
+.task,
+.tasks-head {
+  flex: none;
+}
+
+.audition {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 6px 10px 9px;
+  font-size: 11px;
+  border-block: 1px solid var(--border);
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  flex: none;
+}
+
+.audition strong {
+  flex: 1;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.listen-controls {
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.listen-controls input {
+  max-width: 74px;
+}
+
+.wave-editor {
+  position: relative;
+  height: clamp(42px, 10vh, 88px);
+  overflow: hidden;
+  cursor: crosshair;
+  user-select: none;
+  touch-action: none;
+  background: var(--bg-soft);
+  border-radius: 6px;
+}
+
+.wave-editor svg {
+  width: 100%;
+  height: 100%;
+  stroke: var(--accent);
+  stroke-width: 1.1;
+}
+
+.wave-editor i,
+.wave-editor b {
+  position: absolute;
+  inset-block: 0;
+  pointer-events: none;
+}
+
+.wave-editor i {
+  background: var(--accent-soft);
+  border-inline: 2px solid var(--accent);
+  mix-blend-mode: multiply;
+}
+
+:root[data-theme='dark'] .wave-editor i {
+  mix-blend-mode: screen;
+}
+
+.wave-editor b {
+  width: 2px;
+  background: var(--text);
+}
+
+@media (max-width: 850px) {
+  .sidebar { width: 132px; }
+  .panel { width: 288px; padding: 12px; }
+  .stage { min-width: 0; }
+  .stage .link-btn { padding-inline: 3px; }
+  .file-item .pill:not(.bad) { display: none; }
+}
+
+@media (max-height: 530px) {
+  .stage { overflow-y: auto; }
+  .tasks { min-height: 96px; }
+  .stage-list { min-height: 98px; }
+}

@@ -1,8 +1,8 @@
 import { Fragment } from 'react'
-import { FEATURES } from '../core/features.js'
+import { visibleFeatures } from '../core/features.js'
 import { FEATURE_ICON } from '../components/Icon.jsx'
 import Icon from '../components/Icon.jsx'
-import { setState, setTheme, useStore } from '../core/store.js'
+import { setTheme, useStore } from '../core/store.js'
 
 const THEME_OPTIONS = [
   { value: 'auto', icon: 'auto', label: '跟随系统' },
@@ -11,16 +11,14 @@ const THEME_OPTIONS = [
 ]
 
 /**
- * 左侧功能导航。分组之间只画一条分隔线（靠 group 变化判断），
- * 所以 FEATURES 必须按分组连续排列，否则会出现重复的线。
+ * 按 GROUPS 顺序展示可见功能，每组之间画一条分隔线。
  * @param {{hiddenFeatures?: string[]}} props 在「应用设置」里被取消勾选的功能 id
  * @returns {JSX.Element}
  */
-export default function Sidebar({ hiddenFeatures = [] }) {
+export default function Sidebar({ hiddenFeatures, onSelect }) {
   const featureId = useStore((s) => s.featureId)
-  const theme = useStore((s) => s.theme)
-  const hidden = new Set(hiddenFeatures || [])
-  const list = FEATURES.filter((f) => !f.hidden && !hidden.has(f.id))
+  const theme = useStore((s) => s.config.theme || 'auto')
+  const list = visibleFeatures(hiddenFeatures)
   let lastGroup = null
 
   return (
@@ -35,7 +33,7 @@ export default function Sidebar({ hiddenFeatures = [] }) {
               <button
                 className={`nav-item${featureId === f.id ? ' active' : ''}`}
                 title={f.desc}
-                onClick={() => setState({ featureId: f.id })}
+                onClick={() => onSelect(f.id)}
               >
                 <Icon name={FEATURE_ICON[f.id] || 'sliders'} />
                 <span>{f.name}</span>

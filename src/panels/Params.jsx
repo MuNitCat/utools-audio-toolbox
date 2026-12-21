@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import Select from '../components/Select.jsx'
 import Tip from '../components/Tip.jsx'
+import { visibleField } from '../core/params.js'
+import { tagsToParams } from '../core/tags.js'
 import { useStore } from '../core/store.js'
 
 /**
@@ -87,6 +89,27 @@ function Control({ field, value, onChange }) {
   }
 
   switch (field.type) {
+    case 'steps': {
+      const steps = value || []
+      const move = (i, delta) => {
+        const next = [...steps]
+        next.splice(i + delta, 0, ...next.splice(i, 1))
+        onChange(field.key, next)
+      }
+      const ordered = [...steps, ...field.options.map((o) => o.key).filter((k) => !steps.includes(k))]
+      return <div className="workflow">{ordered.map((key, i) => {
+        const active = steps.includes(key)
+        const label = field.options.find((o) => o.key === key).label
+        return <div className="inline" key={key}>
+          <label><input type="checkbox" checked={active} onChange={() =>
+            onChange(field.key, active ? steps.filter((k) => k !== key) : [...steps, key])} /> {label}</label>
+          {active && <>
+            <button aria-label={`上移${label}`} disabled={!i} onClick={() => move(i, -1)}>↑</button>
+            <button aria-label={`下移${label}`} disabled={i === steps.length - 1} onClick={() => move(i, 1)}>↓</button>
+          </>}
+        </div>
+      })}</div>
+    }
     case 'select':
       return (
         <Select
@@ -247,8 +270,7 @@ function fallbackValue(field) {
  * @returns {JSX.Element|null} 没有功能时返回 null
  */
 export default function Params({ feature, params, onChange, files = [] }) {
-  useStore((s) => s.featureId)
-  const artists = useStore((s) => s.artistHistory)
+  const artists = useStore((s) => s.config.artistHistory) || []
   const probing = useStore((s) => s.probing)
   /** hint / optionDisabled 拿到的上下文：需要按已载入文件算文案时用（例如音轨数量） */
   const ctx = { files }
@@ -279,7 +301,8 @@ export default function Params({ feature, params, onChange, files = [] }) {
 
   if (!feature) return null
 
-  const visible = fields.filter((f) => (typeof f.showIf === 'function' ? f.showIf(params) : true))
+  const tags = feature.id === 'metadata' && files.length === 1 ? tagsToParams(files[0].info) : {}
+  const visible = fields.filter((f) => visibleField(f, params, files))
   if (!visible.length) return <div className="empty">这个功能没有可调参数</div>
 
   return (
@@ -318,7 +341,7 @@ export default function Params({ feature, params, onChange, files = [] }) {
         return (
           <div className="field" key={field.key}>
             <label>{field.label}</label>
-            <Control field={field} value={params[field.key]} onChange={onChange} />
+            <Control field={tags[field.key] ? { ...field, placeholder: `保留 · ${tags[field.key]}` } : field} value={params[field.key]} onChange={onChange} />
             {field.suggestions === 'artists' && artists.length > 0 && (
               <div className="field-chips">
                 {artists.map((name) => (

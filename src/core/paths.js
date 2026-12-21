@@ -53,7 +53,7 @@ function dirname(p) {
  * @param {string} p 路径
  * @returns {string} 最后一段
  */
-function basename(p) {
+export function basename(p) {
   const s = String(p || '')
   const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'))
   return i < 0 ? s : s.slice(i + 1)
@@ -121,18 +121,33 @@ export function resolveOutput(input, opts = {}) {
   const baseName =
     name && String(name).trim() ? sanitizeSegment(String(name).trim()) : stripExt(basename(input)) + sanitizeSegment(suffix)
   const safe = sanitizeSegment(baseName)
-  let out = join(targetDir, `${safe}.${outExt}`)
+  return availableOutput(join(targetDir, `${safe}.${outExt}`), overwrite)
+}
 
-  // 重名检测走 preload（它才知道该目录是否已授权）；旧 preload / SSR 下返回 false
+// 同时考虑磁盘和已经排队但尚未落盘的输出。保守处理大小写和 Unicode 等价路径。
+export const pathKey = (file) => file.normalize('NFC').replaceAll('\\', '/').toLowerCase()
+
+function availableOutput(file, overwrite, reserved) {
   const api = svc()
-  if (!overwrite && api && typeof api.exists === 'function') {
-    let i = 1
-    while (i < MAX_COPY && api.exists(out)) {
-      out = join(targetDir, `${safe} (${i}).${outExt}`)
-      i += 1
-    }
+  const stem = stripExt(file)
+  const ext = file.slice(stem.length)
+  for (let i = 0; i < MAX_COPY; i++) {
+    const candidate = i ? `${stem} (${i})${ext}` : file
+    const key = pathKey(candidate)
+    if (reserved?.has(key) || (!overwrite && api?.exists?.(candidate))) continue
+    reserved?.add(key)
+    return candidate
   }
-  return out
+  throw new Error('同名文件过多，请更换输出目录或后缀')
+}
+
+/** 为静态任务、重试和运行时展开的切分片段统一预留输出名。 */
+export function reserveOutputs(ops, reserved, overwrite) {
+  for (const op of ops) {
+    if (!op.output) continue
+    op.output = availableOutput(op.output, overwrite, reserved)
+    op.args[op.args.length - 1] = op.output
+  }
 }
 
 /**
@@ -150,4 +165,10 @@ export function numberedOutput(input, index, opts = {}) {
   const seq = String(index).padStart(digits, '0')
   const tail = timeRange ? `_${sanitizeSegment(timeRange)}` : ''
   return join(targetDir, `${stem}_${seq}${tail}.${outExt}`)
+}
+
+/** 自然排序保证第 2 轨排在第 10 轨前，重排不改变勾选状态。 */
+export function sortByName(files) {
+  const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+  return [...files].sort((a, b) => collator.compare(basename(a.path), basename(b.path)))
 }

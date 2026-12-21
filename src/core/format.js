@@ -153,8 +153,9 @@ export function planEvenSegments(duration, { segmentSeconds = 0, count = 0 } = {
   let pieces = 0
   if (Number(count) > 0) pieces = Math.round(Number(count))
   else if (Number(segmentSeconds) > 0) pieces = Math.ceil(total / Number(segmentSeconds))
-  if (pieces <= 0) return []
-  const step = total / pieces
+  if (!Number.isFinite(total) || !Number.isFinite(pieces) || pieces <= 0) return []
+  if (pieces > 10000 || pieces > total * 1000) throw new Error('片段过多，请减少份数或增加时长')
+  const step = Number(count) > 0 ? total / pieces : Number(segmentSeconds)
   const segs = []
   for (let i = 0; i < pieces; i += 1) {
     segs.push({ start: i * step, end: Math.min(total, (i + 1) * step) })
@@ -185,24 +186,6 @@ export function parseLoudnorm(text) {
     }
   } catch (_) {
     return null
-  }
-}
-
-/**
- * 归一化 ffmpeg 的进度回调。宿主和自带 ffmpeg 给的字段不完全一致，
- * percent 缺失时保留 undefined（队列会退回按权重估算）。
- * @param {{percent?: number, time?: string, speed?: string, size?: string}} progress 原始进度
- * @returns {{percent: number|undefined, time: number, speed: number, size: string}}
- */
-export function parseProgress(progress) {
-  if (!progress) return { percent: undefined, time: 0, speed: 0, size: '' }
-  const time = parseTimeInput(progress.time)
-  const speed = Number(String(progress.speed || '').replace('x', '')) || 0
-  return {
-    percent: typeof progress.percent === 'number' ? progress.percent : undefined,
-    time,
-    speed,
-    size: progress.size || ''
   }
 }
 

@@ -13,7 +13,7 @@
 | 约束 | 原因 |
 |---|---|
 | 禁止 `aresample=...:resampler=soxr` | 宿主 `-h` 里列了 soxr，但执行必失败：`Requested resampling engine is unavailable` |
-| FLAC 合并一律重编码 | `-f concat -c copy` 写 FLAC 时 STREAMINFO 只记第一段采样数，播放器会按分段时长截断（`features.js` 的 `copyUnsafe`） |
+| FLAC 合并一律重编码 | `-f concat -c copy` 写 FLAC 时 STREAMINFO 只记第一段采样数，播放器会按分段时长截断（`features/cutting.js` 的 `useCopy`） |
 | loudnorm 第二遍必须显式 `-ar 48000` | `loudnorm` 内部升到 192kHz，不拉回来输出就变 192k |
 | `.aac` 不能写标签 / 封面 | ADTS 裸流，`safeFormatFor()` 会映射到 `m4a` |
 | 封面只在 `mp3 / m4a / alac / flac / ogg` 上写 | `-disposition:v:0 attached_pic`，wav / adts 会报错，`COVER_OK` 已过滤 |
@@ -48,4 +48,8 @@ ffprobe 与 `ffmpeg -i` 都把封面报成 video 流，唯一区分是 `disposit
 
 - 默认永不覆盖原文件：冲突时追加 ` (1) (2)`
 - 未指定输出目录时落到源文件同级
-- 扩展名数据只有 `shared/exts.json` 一份（preload 与前端同读）。这是 preload 里唯一引用包外相对路径的地方，**改目录结构必须同步 `scripts/build-plugin.mjs` 的拷贝与 `required` 断言**；`plugin.json` 的文件关联 `extensions` 由构建脚本断言等于 `audio + video`
+- 扩展名数据只有 `shared/exts.json` 一份（preload 与前端同读）。工具名也通过 `shared/tool-names.json` 共享。**改目录结构必须同步 `scripts/build-plugin.mjs` 的拷贝与 `required` 断言**；`plugin.json` 的文件关联 `extensions` 由构建脚本断言等于 `audio + video`
+
+## 输出检查
+
+`preload/lib/ffmpeg.js` 在系统或宿主后端成功退出后调用 `output-check.js`。写入目标须通过路径校验，并且为非空普通文件。按格式检查容器关键块、帧标识或图片结束标识。覆盖已有产物时，同时比较文件标识、大小和修改时间，未变化则报错并保留旧文件。检查不二次解码整段。无输出文件的分析步骤跳过。校验失败按普通任务失败处理，队列尝试清理同一任务已生成的产物。

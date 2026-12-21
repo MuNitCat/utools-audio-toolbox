@@ -6,7 +6,7 @@ uTools 自身的 API、`plugin.json` 字段、preload 运行环境与插件机�
 
 ## 1. 这是什么
 
-uTools 插件「音频批量处理」。React 18 + Vite 5，`preload` 是 CommonJS 桥接层，所有音视频处理走宿主提供的 `utools.runFFmpeg()`。打包后约 0.42MB，**不含任何二进制**。
+uTools 插件「音频批量处理」。React 18 + Vite 5，`preload` 是 CommonJS 桥接层，按偏好和探测结果使用系统 FFmpeg 或宿主 `utools.runFFmpeg()`。产物不携带 FFmpeg 或 FFprobe 二进制。
 
 运行时由 uTools 决定（8.0.2：Electron 34.5.8 / **Node 20.19.1** / Chromium 132）：preload 按 Node 20 写，别用 Node 22+ 才有的 API；构建侧 Node ≥ 20.19（见 `package.json` 的 `engines`），不要拿本机版本去推断插件运行能力。
 
@@ -14,7 +14,7 @@ uTools 插件「音频批量处理」。React 18 + Vite 5，`preload` 是 Common
 pnpm install
 pnpm dev      # 5180，host 固定 127.0.0.1
 pnpm build    # vite build + 构建断言 → dist/
-pnpm check    # 10 个 scripts/check/*.test.mjs
+pnpm check    # 执行 package.json 登记的 scripts/check/ 断言和冒烟测试
 ```
 
 包管理器固定 **pnpm**；`dist/` 是产物，不要手改、不要提交。构建失败先读 `✗ 构建校验失败：...`，不要绕过。
@@ -22,14 +22,14 @@ pnpm check    # 10 个 scripts/check/*.test.mjs
 ## 2. 数据流
 
 ```
-features.js（意图 → op）→ args.js（唯一参数生成处）→ queue.js（2 路并行）
+params.js（参数校验）→ features/（意图 → op）→ args.js（唯一参数生成处）→ queue.js（默认 2 路并行）
   → window.audioServices → argswhitelist.js（逐 token 校验）→ guard.js（路径白名单）
-  → utools.runFFmpeg()
+  → 系统 FFmpeg / utools.runFFmpeg() → output-check.js（产物检查）
 ```
 
 拖入文件后的元信息读取是另一条支路：`probeMany` → `runPool` → `probe.js`，与执行队列无关，不要合并。
 
-详见 [doc/reference/architecture.md](docs/reference/architecture.md)。
+详见 [docs/reference/architecture.md](docs/reference/architecture.md)。
 
 ## 3. 硬约束速查
 
@@ -68,11 +68,11 @@ features.js（意图 → op）→ args.js（唯一参数生成处）→ queue.js
 
 ## 4. 不要做
 
-- ❌ 在 `features.js` 里直接拼 ffmpeg 参数
+- ❌ 在 `features.js` 或 `features/` 里直接拼 ffmpeg 参数
 - ❌ 把 `utools.registerTool` 挪进组件生命周期
 - ❌ 给渲染层暴露 `fs` / `path` / 进程对象
 - ❌ 默认改成覆盖原文件、或默认输出到下载目录
-- ❌ 为了「并行快一点」把队列改成并发
+- ❌ 为加速而绕过并行上限或并发执行同一任务内的步骤
 - ❌ 提交 `dist/`
 
 ## 5. 文档
@@ -87,7 +87,7 @@ features.js（意图 → op）→ args.js（唯一参数生成处）→ queue.js
 | [ffmpeg](docs/reference/ffmpeg.md) | 宿主能力、不可逆参数、已知坑、命名规则 |
 | [testing](docs/reference/testing.md) | 构建断言、check 脚本、验证阶梯 |
 | [style](docs/reference/style.md) | 依赖、分层、注释与 JSDoc |
-| [doc/README](docs/README.md) | 修复日志索引（改样式/主题前先翻） |
+| [docs/README](docs/README.md) | 修复日志索引（改样式/主题前先翻） |
 
 ## 6. 内置 uTools 官方技能（`.agents/skills/`）
 

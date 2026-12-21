@@ -48,3 +48,13 @@ export function describeOutput(settings) {
   if (s.mode === 'desktop') return pathOf('desktop') || '系统未提供桌面路径'
   return '与每个源文件同目录'
 }
+
+/** 只有用户明确选了源文件同级，才允许空目录进入队列。 */
+export function checkedOutputDir(settings) {
+  const dir = resolveOutputDir(settings)
+  if (settings.mode && settings.mode !== 'sibling' && !dir) throw new Error('请在应用设置里选择有效的输出目录')
+  if (dir && window.audioServices?.checkDir && !window.audioServices.checkDir(dir)?.ok) {
+    throw new Error('输出目录不可用，请重新选择')
+  }
+  return dir
+}

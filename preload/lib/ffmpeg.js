@@ -13,6 +13,7 @@
 const { spawn } = require('node:child_process')
 const binaries = require('./binaries')
 const guard = require('./guard')
+const { verifyOutput, outputStamp } = require('./output-check')
 const fsx = require('./fsx')
 const host = require('./host')
 const { validateRunArgs, validateCaptureArgs } = require('./argswhitelist')
@@ -228,13 +229,32 @@ async function run(id, args, opts = {}) {
   if (!chk.ok) throw argError(chk.error)
   // 先登记「本次产出」再执行：任务中途失败/被取消时，半成品也归本次会话所有，
   // 否则队列的失败清理会被白名单挡掉，残留文件删不掉
-  if (chk.output) guard.noteProduced(chk.output)
-  const bin = binaries.ffmpegPath()
-  if (bin) {
-    await spawnRun(id, bin, args, opts)
-  } else {
-    await hostRun(id, args, opts)
+  let before
+  if (chk.output) {
+    if (chk.outputExists) {
+      try {
+        before = outputStamp(chk.output)
+      } catch (err) {
+        throw argError(err.message)
+      }
+    }
+    const noted = guard.noteProduced(chk.output)
+    if (!noted.ok) throw argError(noted.message)
   }
+  const bin = binaries.ffmpegPath()
+  try {
+    if (bin) await spawnRun(id, bin, args, opts)
+    else await hostRun(id, args, opts)
+  } catch (err) {
+    if (before && before === outputStamp(chk.output)) err.preserveOutput = true
+    throw err
+  }
+  if (before && before === outputStamp(chk.output)) {
+    throw Object.assign(new Error('输出校验失败，目标文件未更新'), {
+      code: 'EOUTPUT_INVALID', preserveOutput: true
+    })
+  }
+  if (chk.output) await verifyOutput(chk.output)
 }
 
 /**

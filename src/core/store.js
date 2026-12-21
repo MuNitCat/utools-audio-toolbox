@@ -9,25 +9,18 @@ import { useSyncExternalStore } from 'react'
 const listeners = new Set()
 
 const initial = {
-  group: 'A',
   featureId: 'convert',
-  /** { [featureId]: params } */
-  params: {},
   /** [{ path, info, error }] */
   files: [],
   /** [{ id, input, featureName, ops, status, progress, speed, eta, message, output, error }] */
   tasks: [],
   running: false,
   toast: null,
-  confirm: null,
   probing: 0,
-  config: null,
-  /** 'auto' | 'light' | 'dark' */
-  theme: 'auto',
+  scanning: 0,
+  config: {},
   /** 频谱图/波形图的内联预览 { path, dataUrl, name, kind } */
-  preview: null,
-  /** 常用艺术家（最多 5 个） */
-  artistHistory: []
+  preview: null
 }
 
 let state = { ...initial }
@@ -86,14 +79,6 @@ export function useStore(selector) {
   )
 }
 
-/**
- * 清掉频谱/波形的内联预览（切换文件或关闭查看器时用）。
- * @returns {void} 无返回值
- */
-export function clearPreview() {
-  setState({ preview: null })
-}
-
 /* ------------------------------ 主题 ------------------------------ */
 
 const THEMES = ['auto', 'light', 'dark']
@@ -143,7 +128,7 @@ export function applyTheme(mode) {
     try {
       const query = window.matchMedia('(prefers-color-scheme: dark)')
       const onChange = () => {
-        if (getState().theme === 'auto') applyTheme('auto')
+        if (getState().config.theme === 'auto') applyTheme('auto')
       }
       if (query.addEventListener) query.addEventListener('change', onChange)
       else if (query.addListener) query.addListener(onChange)
@@ -159,13 +144,21 @@ export function applyTheme(mode) {
  * @returns {void} 无返回值
  */
 export function setTheme(theme) {
-  const t = applyTheme(theme)
-  setState({ theme: t })
-  const api = typeof window !== 'undefined' ? window.audioServices : null
-  if (api) {
-    try {
-      api.setConfigGuarded({ theme: t })
-    } catch (_) {}
+  saveConfig({ theme: applyTheme(theme) })
+}
+
+/** 写入增量并回显配置，未经授权的目录沿用原值。 */
+export function saveConfig(patch) {
+  const api = window.audioServices
+  try {
+    const saved = api ? api.setConfigGuarded(patch) : { ...state.config, ...patch }
+    const { rejected, ...config } = saved
+    setState({ config })
+    if (rejected?.includes('outputDir')) toast('输出目录没有经过选择框确认，请重新选择。', 'error')
+    return config
+  } catch {
+    toast('保存设置失败，请重新进入插件', 'error')
+    return null
   }
 }
 
@@ -196,17 +189,6 @@ export function removeFile(path) {
 }
 
 /**
- * 批量移除（取消读取时清掉未完成的占位行）。合成一次 setState，避免 N 次渲染。
- * @param {string[]} paths 要移除的绝对路径
- * @returns {void} 无返回值
- */
-export function removeFiles(paths) {
-  const drop = new Set(Array.isArray(paths) ? paths : [])
-  if (!drop.size) return
-  setState({ files: state.files.filter((f) => !drop.has(f.path)) })
-}
-
-/**
  * @returns {void} 无返回值
  */
 export function clearFiles() {
@@ -233,8 +215,9 @@ export function updateFile(path, patch) {
  * @returns {void} 无返回值
  */
 export function toast(message, kind = 'info') {
-  setState({ toast: { message, kind, at: Date.now() } })
+  const current = { message, kind }
+  setState({ toast: current })
   window.setTimeout(() => {
-    if (state.toast && state.toast.message === message) setState({ toast: null })
+    if (state.toast === current) setState({ toast: null })
   }, 2600)
 }

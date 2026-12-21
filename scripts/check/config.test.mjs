@@ -199,6 +199,15 @@ function localStored() {
   ok('相对 outputDir 被拒', config.setConfig({ outputDir: 'relative/dir' }).outputDir === '')
 }
 
+{
+  fresh()
+  const preset = JSON.stringify({ id: 'edit', name: '播客', values: { steps: ['gain'] } })
+  config.setConfig({ presets: [preset], theme: 'dark' })
+  ok('预设只写本机文件', localStored().presets[0] === preset && !stored().presets)
+  ok('预设读取', config.getConfig().presets[0] === preset)
+  ok('超长预设被过滤', config.setConfig({ presets: ['a'.repeat(4097)] }).presets.length === 0)
+}
+
 /* ---------------------- 7b. 用户输入只留本机（artistHistory 不上云） ---------------------- */
 
 {

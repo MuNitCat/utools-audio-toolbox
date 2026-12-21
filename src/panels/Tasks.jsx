@@ -1,4 +1,6 @@
-import { cancel, clearFinished, retry } from '../core/queue.js'
+import { memo, useState } from 'react'
+import { basename } from '../core/paths.js'
+import { cancel, cancelAll, clearFinished, retry, retryAll } from '../core/queue.js'
 import { useStore } from '../core/store.js'
 import { formatClock } from '../core/format.js'
 import Icon from '../components/Icon.jsx'
@@ -18,9 +20,9 @@ const STATE_TEXT = {
  * @param {{task: object}} props 任务快照
  * @returns {JSX.Element}
  */
-function TaskRow({ task }) {
+const TaskRow = memo(function TaskRow({ task }) {
   const api = typeof window !== 'undefined' ? window.audioServices : null
-  const name = task.input.split('/').pop()
+  const name = basename(task.input)
   const stateText = task.status === 'running' && task.message ? task.message : STATE_TEXT[task.status] || task.status
   const pct = Math.max(0, Math.min(100, task.progress || 0))
 
@@ -66,41 +68,52 @@ function TaskRow({ task }) {
         {task.status === 'running' && task.speed > 0 && <span>{task.speed.toFixed(1)}x</span>}
         {task.status === 'running' && task.eta > 0 && <span>剩 {formatClock(task.eta, false)}</span>}
         {task.status === 'done' && task.outputs && task.outputs.length > 1 && <span>{task.outputs.length} 个输出</span>}
-        {task.status === 'done' && task.output && <span>{task.output.split('/').pop()}</span>}
+        {task.status === 'done' && task.output && <span>{basename(task.output)}</span>}
       </div>
 
+      {task.status === 'skipped' && <div className="field-hint">{task.message}</div>}
       {task.error && <div className="task-error">{task.error}</div>}
     </div>
   )
-}
+})
 
-/**
- * 任务区：只渲染最近 30 条，避免长时间批量处理后 DOM 过大。
- * @returns {JSX.Element|null} 没有任务时返回 null
- */
+/** 活动任务置顶，大批次分页展示，仍可查看所有历史记录。 */
 export default function Tasks() {
   const tasks = useStore((s) => s.tasks)
+  const [page, setPage] = useState(0)
   if (!tasks.length) return null
-
-  const active = tasks.filter((t) => t.status === 'running' || t.status === 'pending').length
-  const done = tasks.filter((t) => t.status === 'done').length
-
+  const running = []
+  const pending = []
+  const finished = []
+  let failed = 0
+  let canceled = 0
+  for (const task of tasks) {
+    if (task.status === 'running') running.push(task)
+    else if (task.status === 'pending') pending.push(task)
+    else finished.push(task)
+    if (task.status === 'failed') failed++
+    if (task.status === 'canceled') canceled++
+  }
+  const active = running.length + pending.length
+  const pages = Math.ceil(tasks.length / 30)
+  const index = Math.min(page, pages - 1)
+  const ordered = [...running, ...pending, ...finished.reverse()]
   return (
     <div className="tasks">
       <div className="tasks-head">
-        任务
-        <span style={{ marginLeft: 'auto', letterSpacing: 0, textTransform: 'none' }}>
-          {active ? `${active} 进行中` : `${done}/${tasks.length} 完成`}
-        </span>
-        {!active && (
-          <button className="link-btn" style={{ marginLeft: 6 }} onClick={clearFinished}>
-            清除
-          </button>
-        )}
+        <span>{active ? `${active} 进行中` : `${tasks.length} 条任务`}</span>
+        <span className="spacer" />
+        {active > 0 && <button className="link-btn" onClick={cancelAll}>全部取消</button>}
+        {!active && failed > 0 && <button className="link-btn" onClick={() => retryAll('failed')}>重试失败 ({failed})</button>}
+        {!active && canceled > 0 && <button className="link-btn" onClick={() => retryAll('canceled')}>重试取消 ({canceled})</button>}
+        {!active && <button className="link-btn" onClick={() => { clearFinished(); setPage(0) }}>清除</button>}
+        {pages > 1 && <div className="inline">
+          <button disabled={!index} onClick={() => setPage(index - 1)}>上一页</button>
+          {index + 1}/{pages}
+          <button disabled={index === pages - 1} onClick={() => setPage(index + 1)}>下一页</button>
+        </div>}
       </div>
-      {tasks.slice(-30).map((task) => (
-        <TaskRow key={task.id} task={task} />
-      ))}
+      {ordered.slice(index * 30, (index + 1) * 30).map((task) => <TaskRow key={task.id} task={task} />)}
     </div>
   )
 }

@@ -14,12 +14,13 @@ pnpm build   # vite build + scripts/build-plugin.mjs
 
 ## 2. `pnpm check`
 
-不依赖测试框架，全是 `node scripts/check/*.test.mjs`：
+脚本由 `package.json` 的 `check` 按顺序运行。
 
 | 脚本 | 覆盖 |
 |---|---|
 | `guard.test.mjs` | 路径白名单：越权、符号链接逃逸、只写目录不可枚举、删除/重命名边界 |
 | `api-surface.test.mjs` | 导出面快照（新增接口必须显式登记）、无写白名单接口、文件关联授权、probe 契约 |
+| `path-for-file.test.mjs` | 文件拖放路径与授权 |
 | `args.test.mjs` | ffmpeg 参数白名单：未登记 flag、滤镜、concat、输出路径 |
 | `features-args.test.mjs` | 17 个功能的真实参数全过一遍白名单 |
 | `paths.test.mjs` | 输出命名 golden（锁死用户看到的文件名） |
@@ -27,7 +28,11 @@ pnpm build   # vite build + scripts/build-plugin.mjs
 | `pool.test.mjs` | `runPool` 并发上限、同序、取消、抛错停止派发 |
 | `binaries.test.mjs` | 假 ffmpeg 不能冒充、版本门槛、探测缓存的安全边界 |
 | `probe.test.mjs` | 批量探测并发、同序、`onOne` 调用次数、取消 |
-| `ffmpeg-smoke.mjs` | 端到端冒烟（真 ffmpeg） |
+| `batch.test.mjs` | 输出预留、参数校验、预设、侧栏恢复及批量重试 |
+| `queue.test.mjs` | 运行时调并行、取消、失败回收、重试、交错导入 |
+| `output.test.mjs` | 模拟宿主正常退出后缺失、空白或损坏的产物 |
+| `render.test.mjs` | Vite 服务端渲染空状态、表单、查看器和任务面板 |
+| `ffmpeg-smoke.mjs` | 真实转码、试听、裁剪、组合滤镜、标签、封面及输出格式。依赖本机 FFmpeg 和 FFprobe，缺少 FFmpeg 或可选编码器时打印跳过项 |
 
 ## 3. 参数实证
 

@@ -1,52 +1,38 @@
-import { useState } from 'react'
-import { clearFiles, removeFile, useStore } from '../core/store.js'
-import { addPaths, cancelProbing, pickFiles } from '../core/ingest.js'
+import { useRef, useState } from 'react'
+import { clearFiles, removeFile, setState, updateFile, useStore } from '../core/store.js'
+import { cancelProbing } from '../core/ingest.js'
+import { useMediaInput } from '../hooks/useMediaInput.js'
+import Audition from './Audition.jsx'
 import { formatBytes, formatClock, formatShort } from '../core/format.js'
 import Icon from '../components/Icon.jsx'
-
-/**
- * 拖放处理。Electron 32+ 拿不到 File.path，必须走 preload 的 pathForFile。
- * @returns {{over: boolean, setOver: (v: boolean) => void, handleDrop: Function, handleOver: Function}}
- */
-function useDrop() {
-  const [over, setOver] = useState(false)
-  const handleDrop = async (e) => {
-    e.preventDefault()
-    setOver(false)
-    const api = window.audioServices
-    const paths = []
-    for (const file of Array.from((e.dataTransfer && e.dataTransfer.files) || [])) {
-      const p = api ? api.pathForFile(file) : ''
-      if (p) paths.push(p)
-    }
-    if (paths.length) await addPaths(paths)
-  }
-  const handleOver = (e) => {
-    e.preventDefault()
-    setOver(true)
-  }
-  return { over, setOver, handleDrop, handleOver }
-}
+import { sortByName } from '../core/paths.js'
 
 /**
  * 文件区：空态是拖放区，有文件时列出名称/格式/时长/码率/采样率。
  * 视频文件的码率显示音轨码率，容器总码率放进悬停提示。
  * @returns {JSX.Element}
  */
-export default function Stage() {
+export default function Stage({ params, onRange }) {
   const files = useStore((s) => s.files)
-  const probing = useStore((s) => s.probing)
+  const [listening, setListening] = useState(null)
+  const dragging = useRef('')
+  const selected = files.filter((f) => f.selected !== false && f.info?.ok)
   const featureId = useStore((s) => s.featureId)
-  const { over, setOver, handleDrop, handleOver } = useDrop()
+  const clip = featureId === 'clip'
+  const current = files.find((f) => f.path === listening && f.info?.ok)
+    || (clip && listening !== '' ? selected[0] : null)
+  const select = (all) => setState({ files: files.map((f) => ({ ...f, selected: all ?? (f.selected === false) })) })
+  const move = (from, to) => {
+    if (from < 0 || to < 0 || from === to || to >= files.length) return
+    const next = [...files]
+    next.splice(to, 0, ...next.splice(from, 1))
+    setState({ files: next })
+  }
+  const { over, setOver, handleDrop, handleOver, onPick } = useMediaInput()
   const isExtract = featureId === 'extract'
 
   const totalDuration = files.reduce((sum, f) => sum + ((f.info && f.info.duration) || 0), 0)
   const totalSize = files.reduce((sum, f) => sum + ((f.info && f.info.size) || 0), 0)
-
-  const onPick = async () => {
-    const picked = pickFiles()
-    if (picked && picked.length) await addPaths(picked)
-  }
 
   if (!files.length) {
     return (
@@ -74,25 +60,26 @@ export default function Stage() {
   return (
     <>
       <div className="stage-head" onDragOver={handleOver} onDrop={handleDrop}>
-        <span>
-          {files.length} 个文件 · {formatShort(totalDuration)} · {formatBytes(totalSize)}
-          {probing > 0 ? ` · 读取中 ${probing}` : ''}
-        </span>
+        <span title={`${formatShort(totalDuration)} · ${formatBytes(totalSize)}`}>已选 {selected.length}/{files.length}</span>
+        <button className="link-btn" onClick={() => select(files.some((f) => f.selected === false))}>
+          {files.some((f) => f.selected === false) ? '全选' : '全不选'}
+        </button>
+        <button className="link-btn" onClick={() => select()}>反选</button>
         <span className="spacer" />
-        {probing > 0 ? (
-          <button className="link-btn" onClick={cancelProbing} aria-label="取消读取">
-            取消读取
-          </button>
-        ) : null}
-        <button className="link-btn" onClick={onPick}>
-          继续添加
-        </button>
-        <button className="link-btn" onClick={clearFiles}>
-          清空
-        </button>
+        <button className="link-btn" onClick={onPick}>添加</button>
+        <button className="link-btn" onClick={() => { cancelProbing(); clearFiles(); setListening(null) }}>清空</button>
       </div>
+      <div className="file-tools">
+        <button className="link-btn" onClick={() => setState({ files: sortByName(files) })}>按名称</button>
+        <button className="link-btn" onClick={() => setState({ files: [...files].reverse() })}>倒序</button>
+        <span className="spacer" />
+        <span>{featureId === 'merge' ? '按列表顺序合并已选文件' : formatBytes(totalSize)}</span>
+        {files.some((f) => f.error) && <span className="danger">{files.filter((f) => f.error).length} 读取失败</span>}
+      </div>
+      {current && <Audition key={current.path} file={current} params={clip ? params : null}
+        onRange={onRange} onClose={() => setListening('')} />}
       <div className={`stage-list${over ? ' over' : ''}`} onDragOver={handleOver} onDragLeave={() => setOver(false)} onDrop={handleDrop}>
-        {files.map((f) => {
+        {files.map((f, index) => {
           const info = f.info || {}
           // 视频的总码率含画面，列表里给音轨码率；容器码率放进悬停提示
           const isVideo = Boolean(info.hasVideo)
@@ -115,9 +102,37 @@ export default function Stage() {
                 .join(' · ')
             : ''
           return (
-            <div className="file-item" key={f.path}>
+            <div className={`file-item${current?.path === f.path ? ' listening' : ''}`} key={f.path}
+              onDragOver={(e) => { if (dragging.current) { e.preventDefault(); e.stopPropagation() } }}
+              onDrop={(e) => {
+                if (!dragging.current) return
+                e.stopPropagation()
+                e.preventDefault()
+                move(files.findIndex((item) => item.path === dragging.current), index)
+                dragging.current = ''
+                setOver(false)
+              }}>
+              <button className="grip" draggable title="拖动排序，也可用上下方向键"
+                aria-label={`调整第 ${index + 1} 行顺序`}
+                onDragStart={(e) => {
+                  dragging.current = f.path
+                  e.dataTransfer.setData('text/plain', String(index))
+                  e.dataTransfer.effectAllowed = 'move'
+                }}
+                onDragEnd={() => { dragging.current = ''; setOver(false) }}
+                onKeyDown={(e) => {
+                  if (!['ArrowUp', 'ArrowDown'].includes(e.key)) return
+                  e.preventDefault()
+                  move(index, index + (e.key === 'ArrowUp' ? -1 : 1))
+                }}>⠿</button>
+              <input type="checkbox" aria-label={`选择 ${info.name || f.path}`} checked={f.selected !== false}
+                onChange={(e) => updateFile(f.path, { selected: e.target.checked })} />
+              {info.ok && <button className="audition-btn" title="试听与波形" aria-label={`试听 ${info.name}`}
+                onClick={() => {
+                  setListening(f.path)
+                }}>▶</button>}
               <span className="name" title={f.path}>
-                {info.name || f.path.split('/').pop()}
+                {info.name || f.path.split(/[\\/]/).pop()}
               </span>
               {info.ok && <span className="pill">{info.ext || '?'}</span>}
               {!info.ok && f.error && <span className="pill bad">!</span>}

@@ -600,7 +600,44 @@ function getPath(name) {
   return dir
 }
 
+/** 仅返回本次生成的限长试听数据，绝不接受页面指定的读回路径。 */
+async function renderAudition(token, args) {
+  if (typeof token !== 'string' || !/^[a-zA-Z0-9_-]{1,40}$/.test(token)) throw new Error('试听标识无效')
+  if (!Array.isArray(args) || args.length !== 19) throw new Error('试听参数无效')
+  const command = [...args]
+  const source = guard.assertReadFile(command[6])
+  if (!source.ok) throw new Error(source.message)
+  if (command[5] !== '-i' || command[7] !== '-t' || command[8] !== '60' ||
+      command[13] !== 'pcm_s16le' || command[15] !== '24000' || command[17] !== '2') {
+    throw new Error('试听参数不符合限制')
+  }
+  const output = path.join(fsx.tempDir(), `utools-audio-toolbox-listen-${require('node:crypto').randomUUID()}.wav`)
+  command[6] = source.path
+  command[18] = output
+  try {
+    await fpm.run(`listen:${token}`, command)
+    const result = guard.assertReadFile(output)
+    if (!result.ok || !guard.isTemp(result.path)) throw new Error('无法读取试听片段')
+    const stat = await fs.promises.stat(result.path)
+    if (!stat.size || stat.size > 6 * 1024 * 1024) throw new Error('试听片段大小异常')
+    return Uint8Array.from(await fs.promises.readFile(result.path))
+  } finally {
+    fsx.removeFile(output)
+  }
+}
+
+// 宿主函数在模块加载时已绑定，页面不能改写注册目标或重复注册同名工具。
+const registeredTools = new Set()
+function registerAudioTool(name, handler) {
+  const checked = guard.assertTool(name, handler)
+  if (!checked.ok) throw new Error(checked.message)
+  if (registeredTools.has(name)) throw new Error('音频工具已注册')
+  host.registerTool(name, handler)
+  registeredTools.add(name)
+}
+
 window.audioServices = {
+  registerAudioTool: host.registerTool ? registerAudioTool : null,
   version: VERSION,
 
   /** 前端能力探测：旧 preload 没有这个字段，前端据此降级 */
@@ -620,6 +657,7 @@ window.audioServices = {
 
   // 频谱/波形即时预览（临时文件，不落到素材目录）
   renderPreview: renderPreviewGuarded,
+  renderAudition,
 
   // 扩展名常量（页面用它拼对话框过滤条件）
   // 输出命名规则不在这里：唯一实现是前端 src/core/paths.js，preload 不再留旧副本。

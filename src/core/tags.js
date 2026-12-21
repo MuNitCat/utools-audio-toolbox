@@ -1,4 +1,4 @@
-/** 从探测结果里取常见标签，填进表单 */
+/** 从探测结果里取常见标签，供单文件占位提示使用 */
 
 const ALIASES = {
   title: ['title', 'TITLE', 'TIT2'],
@@ -28,29 +28,16 @@ function readTag(tags, field) {
 }
 
 /**
- * 把文件的标签映射成表单参数。
- * 只填「当前为空」的字段，避免覆盖用户已经改过的内容。
+ * 读取标签用于提示，避免把首个文件的标签写入整批文件。
  * @param {object} info probe 结果（只读 info.tags）
- * @param {Record<string, string>} [current] 当前表单值，非空字段会被跳过
- * @returns {Record<string, string>} 需要回填的字段
+ * @returns {Record<string, string>} 原始标签
  */
-export function tagsToParams(info, current = {}) {
+export function tagsToParams(info) {
   const tags = (info && info.tags) || {}
   const out = {}
   for (const field of FIELDS) {
-    if (current[field]) continue
     const value = readTag(tags, field)
     if (value) out[field] = value
   }
   return out
-}
-
-/**
- * 判断文件是否带任一常见标签，用于界面提示「有没有可读的标签」。
- * @param {object} info probe 结果
- * @returns {boolean} 任意一个常见字段有值即为 true
- */
-export function hasAnyTag(info) {
-  const tags = (info && info.tags) || {}
-  return FIELDS.some((field) => Boolean(readTag(tags, field)))
 }

@@ -45,6 +45,7 @@ function grabStorage() {
 }
 
 module.exports = {
+  registerTool: grab('registerTool'),
   /** 系统目录（只认 desktop / downloads，见 index.js 的 PATH_NAMES） */
   getPath: grab('getPath'),
   /** 文件 / 目录选择框：所有「用户手势带来的路径」都从它来 */

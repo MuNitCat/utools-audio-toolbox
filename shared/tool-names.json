@@ -1,0 +1,15 @@
+[
+  "audio_info",
+  "audio_convert",
+  "audio_extract",
+  "audio_clip",
+  "audio_merge",
+  "audio_edit",
+  "audio_normalize",
+  "audio_denoise",
+  "audio_metadata",
+  "audio_cover",
+  "audio_trim_silence",
+  "audio_split",
+  "audio_visualize"
+]

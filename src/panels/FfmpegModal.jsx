@@ -39,31 +39,6 @@ const HOST_ITEM = {
 }
 
 /**
- * 老版本 preload 没有 scanBinaries 时的兜底列表。
- * 只能列出「当前正在用的系统 ffmpeg」，其余候选扫不到就扫不到，
- * 界面会同时提示 preload 未更新。
- * @param {object} info getBinaries() 的返回值
- * @returns {object[]} 可渲染的列表项
- */
-function fallbackItems(info) {
-  const list = []
-  const ff = info && info.ffmpeg
-  if (ff && ff.source === 'system' && ff.path) {
-    list.push({
-      id: ff.path,
-      path: ff.path,
-      version: ff.version,
-      usable: true,
-      source: 'system',
-      ffprobe: info.ffprobe ? info.ffprobe.version : '',
-      extra: false,
-      current: true
-    })
-  }
-  return list
-}
-
-/**
  * 保证列表里永远有「uTools 内置」这一项，否则用户没有可回退的选择。
  * @param {object[]} list 后端返回的候选项
  * @param {boolean} isCurrent 内置项是否就是当前使用中的
@@ -83,7 +58,6 @@ const PKG_CMD = {
 
 /**
  * FFmpeg 设置弹窗：扫描 / 切换 / 用选择框添加可执行文件。
- * 所有动作都以 preload 的能力检测为前提（preload 不热更新，旧版本可能没有这些方法）。
  * @param {{open: boolean, onClose: () => void, onChange?: (info: object) => void}} props
  * @returns {JSX.Element|null} 关闭时返回 null
  */
@@ -93,7 +67,7 @@ export default function FfmpegModal({ open, onClose, onChange }) {
   const [items, setItems] = useState(null)
   const [busy, setBusy] = useState(false)
   const [hint, setHint] = useState(null) // { kind: 'error'|'ok', text }
-  const [stale, setStale] = useState(false)
+
   const [hoverDl, setHoverDl] = useState(-1)
   const platform = (api && api.platform && api.platform()) || 'darwin'
   const pkg = PKG_CMD[platform] || PKG_CMD.darwin
@@ -115,16 +89,8 @@ export default function FfmpegModal({ open, onClose, onChange }) {
   const applyScan = async (info, force = false) => {
     if (!api) return
     const hostCurrent = !(info && info.ffmpeg && info.ffmpeg.source === 'system')
-    if (typeof api.scanBinaries === 'function') {
-      // 新 preload 的 scan 是异步的（内部并发 -version），旧 preload 返回数组也能 await
-      const list = await api.scanBinaries(force)
-      setItems(withHost(Array.isArray(list) ? list : [], hostCurrent))
-      setStale(false)
-    } else {
-      // preload 太旧，没有扫描接口：列出已知项并明确提示
-      setItems(withHost(fallbackItems(info), hostCurrent))
-      setStale(true)
-    }
+    const list = await api.scanBinaries(force)
+    setItems(withHost(list, hostCurrent))
   }
 
   /**
@@ -137,7 +103,7 @@ export default function FfmpegModal({ open, onClose, onChange }) {
     setBusy(true)
     try {
       // getBinaries 只回「当前在用的」，候选列表靠 scanBinaries 单独扫
-      const info = typeof api.getBinariesAsync === 'function' ? await api.getBinariesAsync() : api.getBinaries()
+      const info = await api.getBinariesAsync()
       setSummary(info)
       await applyScan(info, force)
     } catch (err) {
@@ -189,10 +155,6 @@ export default function FfmpegModal({ open, onClose, onChange }) {
    */
   const addPicked = async () => {
     if (!api) return
-    if (typeof api.pickFfmpeg !== 'function') {
-      setHint({ kind: 'error', text: 'preload 未更新，暂不支持添加路径；请完全退出插件后重新进入。' })
-      return
-    }
     setBusy(true)
     try {
       const res = await api.pickFfmpeg()
@@ -202,8 +164,7 @@ export default function FfmpegModal({ open, onClose, onChange }) {
         return
       }
       setItems(withHost(res.items, false))
-      setStale(false)
-      setSummary(await (api.getBinariesAsync ? api.getBinariesAsync() : api.getBinaries()))
+      setSummary(await api.getBinariesAsync())
       setHint({ kind: 'ok', text: `已添加 ${res.version}：${res.path}` })
     } catch (err) {
       setHint({ kind: 'error', text: (err && err.message) || '添加失败' })
@@ -213,13 +174,12 @@ export default function FfmpegModal({ open, onClose, onChange }) {
   }
 
   const removeManual = async (item) => {
-    if (!api || typeof api.removeFfmpegPath !== 'function') return
+    if (!api) return
     try {
       const items = await api.removeFfmpegPath(item.path)
-      const info = await (api.getBinariesAsync ? api.getBinariesAsync() : api.getBinaries())
+      const info = await api.getBinariesAsync()
       setItems(withHost(items, info.ffmpeg && info.ffmpeg.source === 'host'))
       setSummary(info)
-      setStale(false)
       setHint({ kind: 'ok', text: '已从列表移除' })
     } catch (err) {
       setHint({ kind: 'error', text: (err && err.message) || '移除失败' })
@@ -247,20 +207,6 @@ export default function FfmpegModal({ open, onClose, onChange }) {
 
             {summary && summary.customInvalid && (
               <div className="ff-hint danger">自定义路径已失效，当前暂用自动探测的结果。</div>
-            )}
-
-            {api && !api.caps && (
-              <div className="ff-hint danger">
-                当前 preload 仍是旧版本（{api.version ? `v${api.version}` : '未知'}），路径白名单与参数校验未生效。
-                请完全退出插件（不是收起窗口）后重新进入。
-              </div>
-            )}
-
-            {stale && (
-              <div className="ff-hint danger">
-                preload 未更新（当前 {api && api.version ? `v${api.version}` : '未知版本'}），扫描接口不可用。
-                请完全退出插件（不是收起窗口）后重新进入；若装的是打包版，需要重新安装。
-              </div>
             )}
 
             {items === null ? (
