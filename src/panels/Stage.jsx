@@ -29,6 +29,7 @@ export default function Stage({ params, onRange }) {
     setState({ files: next })
   }
   const { over, setOver, handleDrop, handleOver, onPick } = useMediaInput()
+  const dropHandlers = { onDragOver: handleOver, onDragLeave: () => setOver(false), onDrop: handleDrop }
   const isExtract = featureId === 'extract'
 
   const totalDuration = files.reduce((sum, f) => sum + ((f.info && f.info.duration) || 0), 0)
@@ -36,12 +37,9 @@ export default function Stage({ params, onRange }) {
 
   if (!files.length) {
     return (
-      <div className="stage-empty">
+      <div className="stage-empty" {...dropHandlers}>
         <div
           className={`dropzone${over ? ' over' : ''}`}
-          onDragOver={handleOver}
-          onDragLeave={() => setOver(false)}
-          onDrop={handleDrop}
           onClick={onPick}
         >
           <div>拖放{isExtract ? '视频' : '音频'}到这里</div>
@@ -59,7 +57,7 @@ export default function Stage({ params, onRange }) {
 
   return (
     <>
-      <div className="stage-head" onDragOver={handleOver} onDrop={handleDrop}>
+      <div className="stage-head" {...dropHandlers}>
         <span title={`${formatShort(totalDuration)} · ${formatBytes(totalSize)}`}>已选 {selected.length}/{files.length}</span>
         <button className="link-btn" onClick={() => select(files.some((f) => f.selected === false))}>
           {files.some((f) => f.selected === false) ? '全选' : '全不选'}
@@ -69,7 +67,7 @@ export default function Stage({ params, onRange }) {
         <button className="link-btn" onClick={onPick}>添加</button>
         <button className="link-btn" onClick={() => { cancelProbing(); clearFiles(); setListening(null) }}>清空</button>
       </div>
-      <div className="file-tools">
+      <div className="file-tools" {...dropHandlers}>
         <button className="link-btn" onClick={() => setState({ files: sortByName(files) })}>按名称</button>
         <button className="link-btn" onClick={() => setState({ files: [...files].reverse() })}>倒序</button>
         <span className="spacer" />
@@ -78,7 +76,7 @@ export default function Stage({ params, onRange }) {
       </div>
       {current && <Audition key={current.path} file={current} params={clip ? params : null}
         onRange={onRange} onClose={() => setListening('')} />}
-      <div className={`stage-list${over ? ' over' : ''}`} onDragOver={handleOver} onDragLeave={() => setOver(false)} onDrop={handleDrop}>
+      <div className={`stage-list${over ? ' over' : ''}`} {...dropHandlers}>
         {files.map((f, index) => {
           const info = f.info || {}
           // 视频的总码率含画面，列表里给音轨码率；容器码率放进悬停提示

@@ -1,5 +1,8 @@
 /** 用模拟桥接验证批次状态、路径预留、预设和实际生成的参数。 */
 import assert from 'node:assert/strict'
+import React from 'react'
+import { renderToString } from 'react-dom/server'
+import { useMediaInput } from '../../src/hooks/useMediaInput.js'
 import { getState, reset } from '../../src/core/store.js'
 import { addPaths, cancelProbing } from '../../src/core/ingest.js'
 import { registerAllTools } from '../../src/core/mcp.js'
@@ -27,6 +30,41 @@ const job = (featureId, patch, items = files) => ({
 })
 const ops = (...args) => buildTasks(job(...args)).flatMap((t) => t.ops)
 const value = (args, flag) => args[args.indexOf(flag) + 1]
+
+// 取得真实拖放回调，模拟资源管理器给出的文件列表和仅有文件项的情况。
+let media
+renderToString(React.createElement(function MediaInput() {
+  media = useMediaInput()
+  return null
+}))
+const dragged = new File(['a'], '音轨.mp4')
+const original = 'e:\\Telegram Desktop\\音轨.mp4'
+const canonical = 'E:\\Telegram Desktop\\音轨.mp4'
+api.pathForFile = (file) => file === dragged ? original : ''
+api.probeMany = async (paths, emit) => {
+  assert.deepEqual(paths, [original])
+  emit({ path: canonical, ok: true }, 0, 1)
+}
+const dragEvent = (data) => ({ dataTransfer: { types: ['Files'], ...data }, preventDefault() {} })
+const over = dragEvent({})
+media.handleOver(over)
+assert.equal(over.dataTransfer.dropEffect, 'copy')
+await media.handleDrop(dragEvent({ files: [dragged] }))
+assert.equal(getState().files[0].path, original)
+assert.equal(getState().files[0].info.path, canonical)
+assert.equal(getState().probing, 0)
+await media.handleDrop(dragEvent({ files: [dragged] }))
+assert.match(getState().toast.message, /已在列表/)
+reset()
+await media.handleDrop(dragEvent({ files: [], items: [{ kind: 'file', getAsFile: () => dragged }] }))
+assert.equal(getState().files[0].info.ok, true)
+reset()
+await media.handleDrop(dragEvent({ types: ['text/plain'] }))
+assert.equal(getState().toast, null)
+await media.handleDrop(dragEvent({ files: [{ path: original }] }))
+assert.equal(getState().files.length, 0)
+assert.match(getState().toast.message, /文件选择框/)
+reset()
 
 let finish
 api.probeMany = async (paths, emit) => {

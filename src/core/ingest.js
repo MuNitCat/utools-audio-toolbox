@@ -81,15 +81,21 @@ export async function addPaths(rawPaths) {
     if (job.canceled) return 0
     const existing = new Set(getState().files.map((f) => f.path))
     const fresh = [...new Set(collected)].filter((p) => !existing.has(p))
-    if (!fresh.length) return 0
+    if (!fresh.length) {
+      if (collected.length) toast('文件已在列表中')
+      else if (rawPaths?.length) toast('未找到可读取的音频或视频文件', 'error')
+      return 0
+    }
     pending = fresh.length
     addFiles(fresh.map((path) => ({ path, info: null, error: '', jobId, selected: true })))
     setState((s) => ({ probing: s.probing + pending }))
     const remaining = new Set(fresh)
-    await api.probeMany(fresh, (info) => {
-      if (job.canceled || info.canceled || !activeJobs.has(jobId) || !remaining.delete(info.path)) return
+    await api.probeMany(fresh, (info, index) => {
+      // 探测返回真实路径，盘符大小写、分隔符等可能变化。按批次序号找回原始列表项。
+      const original = fresh[index] ?? info.path
+      if (job.canceled || info.canceled || !activeJobs.has(jobId) || !remaining.delete(original)) return
       if (!results.size) queueMicrotask(flush)
-      results.set(info.path, info)
+      results.set(original, info)
     }, { jobId })
     return fresh.length
   } catch (err) {

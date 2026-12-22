@@ -185,9 +185,12 @@ function checkGraph(graph) {
  * @returns {string|null} 失败原因；通过返回 null
  */
 function checkInput(value, ctx) {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return `不允许协议或 URL 输入：${value}`
   if (value.startsWith('-')) return '输入路径不能以 - 开头'
-  if (!path.isAbsolute(value)) return '输入必须是绝对路径'
+  // Windows 绝对路径的盘符也会匹配协议前缀。先按当前系统识别路径，再区分拒绝原因。
+  if (!path.isAbsolute(value)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return `不允许协议或 URL 输入：${value}`
+    return '输入必须是绝对路径'
+  }
   if (ctx.isTemp(value)) return null
   const res = ctx.assertRead(value)
   return res && res.ok ? null : (res && res.message) || `未授权的输入文件：${value}`

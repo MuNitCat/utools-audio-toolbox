@@ -3,6 +3,7 @@
  * 正例直接用 src/core/args.js 的真实产物，保证「前端改了参数、白名单没跟上」能立刻暴露。
  */
 import { createRequire } from 'node:module'
+import { mock } from 'node:test'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -98,6 +99,30 @@ expectRun('visualize 频谱', A.visualize({ input: flac, output: out('spec.png')
 expectRun('visualize 波形', A.visualize({ input: flac, output: out('wave.png'), kind: 'waveform', width: 1280, height: 420 }))
 expectCapture('loudnorm 第一遍', A.loudnormAnalyze({ input: flac }))
 expectCapture('silencedetect', A.silenceDetect({ input: flac, noise: -35, minSilence: 0.8 }))
+
+// 仅在这组同步断言中使用 Windows 的路径规则，授权也按原始路径逐项核对。
+const winInput = 'E:\\Telegram Desktop\\[2026.12.19]おやすみ ♥.mp4'
+const winOutput = 'E:\\Telegram Desktop\\音轨.m4a'
+const winCtx = {
+  isTemp: () => false,
+  assertRead: (p) => ({ ok: p === winInput || p === 'c:/音频/a.wav' }),
+  assertWriteTarget: (p) => ({ ok: p === winOutput })
+}
+const winProbe = (p) => validateCaptureArgs(['-hide_banner', '-nostdin', '-i', p], winCtx)
+const absolute = mock.method(path, 'isAbsolute', path.win32.isAbsolute)
+try {
+  ok('Windows 盘符路径可探测', winProbe(winInput).ok)
+  ok('小写盘符与正斜杠可探测', winProbe('c:/音频/a.wav').ok)
+  ok('Windows 盘符路径可提取音轨', validateRunArgs(A.extractAudio({
+    input: winInput, output: winOutput, format: 'm4a', track: 0
+  }), winCtx).ok)
+  ok('Windows 盘符路径仍需授权', winProbe('E:\\other.mp4').error?.includes('未授权'))
+  for (const invalid of ['E:relative.mp4', 'file:///E:/a.mp4', 'https://example.org/a.mp4', 'pipe:0']) {
+    ok('拒绝相对路径或协议 ' + invalid, winProbe(invalid).error?.includes('协议'))
+  }
+} finally {
+  absolute.mock.restore()
+}
 
 // ---------------- 反例 ----------------
 expectReject('协议输入', [...A.BASE_DUMMY || [], '-i', 'http://evil.com/a.mp3', '-c:a', 'aac', out('x.m4a')], '协议')
