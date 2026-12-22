@@ -135,6 +135,7 @@ const EXPECTED_KEYS = [
   'getBinariesAsync',
   'getConfig',
   'getDownloadsPath',
+  'getHostInfo',
   'getPath',
   'isDir',
   'isRunning',

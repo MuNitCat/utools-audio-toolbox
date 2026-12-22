@@ -105,6 +105,21 @@ function electronWebUtils() {
 }
 
 /**
+ * 宿主 uTools 版本（getAppVersion 走加载期冻结副本，读不到时为空串）。
+ * uTools 7.x 对应 Electron 22，没有 webUtils；页面据此提示升级到 8.x。
+ */
+const UT_VERSION = (() => {
+  try {
+    return host.getAppVersion ? String(host.getAppVersion() || '') : ''
+  } catch (_) {
+    return ''
+  }
+})()
+const UT_MAJOR = Number.parseInt(UT_VERSION, 10)
+/** 7.x 或更老，或者宿主根本没给 webUtils，都按旧宿主处理 */
+const UT_LEGACY = (Number.isFinite(UT_MAJOR) && UT_MAJOR < 8) || !electronWebUtils()
+
+/**
  * 把渲染层拖入的 File 还原成绝对路径，并登记为已授权。
  *
  * 路径**只有一条来源**：`webUtils.getPathForFile(file)`（Electron ≥ 32，uTools 8.x 具备）。
@@ -706,6 +721,8 @@ window.audioServices = {
 
   // 系统
   platform: () => process.platform,
+  /** 宿主信息：uTools 版本 + 是否旧宿主（7.x / 无 webUtils），页面据此提示升级 */
+  getHostInfo: () => ({ utools: UT_VERSION, legacy: UT_LEGACY }),
   pathForFile,
   chooseFiles,
   chooseDir,

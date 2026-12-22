@@ -150,6 +150,26 @@ select {
   min-height: 0;
 }
 
+/* 旧版 uTools（7.x / 无 webUtils）升级提示条 */
+.host-notice {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-bottom: 1px solid var(--border);
+}
+
+.host-notice .link-btn {
+  margin-left: auto;
+  flex: none;
+  color: var(--warn);
+}
+
 /* ------------------------------ 左：功能导航 ------------------------------ */
 .sidebar {
   width: 152px;

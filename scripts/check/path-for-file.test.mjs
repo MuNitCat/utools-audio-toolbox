@@ -62,7 +62,8 @@ global.window = {
   utools: {
     dbStorage: { getItem: () => null, setItem: () => {} },
     getPath: (name) => (name === 'desktop' ? path.join(root, 'desk') : tempDir),
-    getPluginTempPath: () => tempDir
+    getPluginTempPath: () => tempDir,
+    getAppVersion: () => (NO_WEBUTILS ? '7.8.0' : '8.0.2')
   }
 }
 
@@ -77,6 +78,8 @@ ok('preload 加载', Boolean(api && api.pathForFile), 'audioServices 为空')
 
 if (!NO_WEBUTILS) {
   /* ---------------- 1. 有 webUtils：只有它能给路径 ---------------- */
+
+  ok('新版宿主不报旧版', api.getHostInfo().utools === '8.0.2' && api.getHostInfo().legacy === false, JSON.stringify(api.getHostInfo()))
 
   const real = path.join(work, 'song.mp3')
   fs.writeFileSync(real, 'abcdef')
@@ -124,6 +127,8 @@ if (!NO_WEBUTILS) {
   ok('内存里 new 的 File 取不到路径', api.pathForFile(new File(['x'], 'memory.wav')) === '')
 } else {
   /* ---------------- 3. 没有 webUtils：不退回 file.path ---------------- */
+
+  ok('uTools 7.x 被识别为旧宿主', api.getHostInfo().utools === '7.8.0' && api.getHostInfo().legacy === true, JSON.stringify(api.getHostInfo()))
 
   const real = path.join(work, 'song.mp3')
   fs.writeFileSync(real, 'abcdef')

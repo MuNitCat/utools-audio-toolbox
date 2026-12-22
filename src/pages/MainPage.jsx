@@ -34,6 +34,10 @@ export default function MainPage() {
   const [binInfo, setBinInfo] = useBinaries()
   const [showOutput, setShowOutput] = useState(false)
   const [showFfmpeg, setShowFfmpeg] = useState(false)
+  const [hideHostNotice, setHideHostNotice] = useState(false)
+  const hostInfo = typeof window !== 'undefined' && window.audioServices?.getHostInfo
+    ? window.audioServices.getHostInfo()
+    : null
   const isViewer = featureId === 'visualize'
   const outputLabel = describeOutput(settings)
 
@@ -57,6 +61,16 @@ export default function MainPage() {
           )}
         </div>
       </div>
+
+      {hostInfo?.legacy && !hideHostNotice && (
+        <div className="host-notice" role="status">
+          <span>
+            {hostInfo.utools ? `当前 uTools ${hostInfo.utools} 版本过旧` : '当前 uTools 版本过旧'}
+            ，拖入文件需要 uTools 8.x 及以上版本，请升级 uTools
+          </span>
+          <button className="link-btn" onClick={() => setHideHostNotice(true)}>知道了</button>
+        </div>
+      )}
 
       <div className="content">
         <Sidebar onSelect={selectFeature} hiddenFeatures={settings.hiddenFeatures} />

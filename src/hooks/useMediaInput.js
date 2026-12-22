@@ -37,7 +37,13 @@ export function useMediaInput() {
       if (p) paths.push(p)
     }
     if (!paths.length) {
-      toast('无法获取拖入文件的路径，请用文件选择框添加', 'error')
+      const host = api?.getHostInfo?.()
+      if (host?.legacy) {
+        const ver = host.utools ? ` ${host.utools}` : ''
+        toast(`当前 uTools${ver} 版本过旧，无法拖入文件，请升级到 8.x 及以上版本`, 'error')
+      } else {
+        toast('无法获取拖入文件的路径，请用文件选择框添加', 'error')
+      }
       return
     }
     if (paths.length < files.length) toast(`有 ${files.length - paths.length} 项无法获取路径，请手动添加`, 'error')
